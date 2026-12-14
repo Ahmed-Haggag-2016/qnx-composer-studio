@@ -87,6 +87,8 @@ async function runCheck(m = model, preview = false) {
   renderChecks();
   renderSim(ms);
   renderFiles();
+  if (!preview) updateTuneBtn();
+  if (!preview && $("autotune").checked) { clearTimeout(autoTuneTimer); autoTuneTimer = setTimeout(() => applyLive(true), 300); }
 }
 
 // ---- model form ------------------------------------------------------------------
@@ -768,9 +770,36 @@ $("run").onclick = async () => {
   showTab("rtabs", "qnx");
   $("runlog").textContent = "starting…";
   await fetch("/api/run", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({model})});
-  livePrev = null; liveRates = {};
+  livePrev = null; liveRates = {}; appliedJson = JSON.stringify(model);
 };
 $("stop").onclick = async () => { await fetch("/api/stop", {method: "POST"}); };
+
+// ---- live tuning: change the running system without a rebuild --------------------
+let appliedJson = "", autoTuneTimer = null, tuning = false;
+const canTune = () => liveNames.length && lastJobState !== "running" && checked && checked.model.system.name === lastSystem &&
+                      !checked.findings.some(f => f.level === "error");
+function updateTuneBtn() {
+  const b = $("tunelive");
+  b.disabled = !canTune() || tuning;
+  b.classList.toggle("pending", !!appliedJson && JSON.stringify(model) !== appliedJson);
+}
+async function applyLive(auto = false) {
+  if (!canTune() || tuning) return;
+  tuning = true; updateTuneBtn();
+  const sent = JSON.stringify(model);
+  let r;
+  try {
+    r = await (await fetch("/api/tune", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({model: JSON.parse(sent), auto})})).json();
+  } catch (e) { r = {ok: false, error: "studio server not reachable"}; }
+  tuning = false;
+  // The server writes what it did into the run log (QNX tab).
+  if (!auto || !r.ok) showTab("rtabs", "qnx");
+  await pollJob();
+  $("runlog").scrollTop = $("runlog").scrollHeight;
+  if (r.ok) { appliedJson = sent; liveRates = {}; livePrev = null; }
+  updateTuneBtn();
+}
+$("tunelive").onclick = () => applyLive(false);
 
 let lastJobState = "";
 async function pollJob() {
@@ -786,6 +815,7 @@ async function pollJob() {
     lastJobState = j.state;
     liveNames = j.names || [];
     lastSystem = j.system || "";
+    updateTuneBtn();
   } catch (e) { /* server restarting */ }
 }
 async function pollLive() {

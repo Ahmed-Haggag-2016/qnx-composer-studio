@@ -133,6 +133,25 @@ Press **↶ Undo** a few times, or open **History** and click an earlier step. T
 
 ---
 
+## Step 6b: Tune the running system live (4 min)
+
+Load **6 · Vehicle ECU** and press **Run on QNX**. When the QNX pill says *running ecu*, tick **auto** next to **⚡ Apply live**.
+
+Select `brake`, set **priority** to `8` and its **CPUs** to **1** only (where the infotainment load runs at priority 10), then **Save**. Within a second the QNX tab says `⚡ brake: cpus, priority applied live`, and the blue QNX columns show brake missing deadlines: about 80 per second in our runs, with no rebuild and no restart. The **guaranteed ≤** column turns red too. Set the priority back to `90` and **Save**: the misses stop.
+
+What happened on QNX: `qcs_monitor` wrote the new settings into `/qcs_brake` and sent a pulse to brake's channel; brake's event loop called its generated `apply_tune()`, which you can read in `brake.cpp`:
+
+```cpp
+pthread_setschedparam(pthread_self(), t.policy, &sp);                   // priority, policy
+ThreadCtl(_NTO_TCTL_RUNMASK, reinterpret_cast<void *>(mask));           // CPUs
+timer_create(CLOCK_MONOTONIC, &ev, &tid);                               // new pulse priority
+timer_settime(g_timer, 0, &its, nullptr);                               // and period
+```
+
+Priority, policy, CPUs, period, work, deadline, work per request and CPU load (priority and duty) change live. Anything structural (new components, sends, channels, inheritance, custom code) is listed as *needs Run on QNX*.
+
+---
+
 ## Step 7: Take it to a project (2 min)
 
 After a run, `work/<system>/` holds everything:

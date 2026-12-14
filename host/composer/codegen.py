@@ -212,22 +212,66 @@ def component_cpp(model, c):
 
     # Load threads
     if ld["threads"]:
-        w("// ---- CPU load: busy threads standing in for other work on this CPU")
+        w("// ---- CPU load: busy threads standing in for other work on this CPU.")
+        w(f"//      Starts at priority {ld['priority']}, {ld['duty_pct']}% of each 10 ms; live tuning can change both.")
         w("static void *load_thread(void *) {")
-        w("    sched_param sp{};")
-        w(f"    sp.sched_priority = {ld['priority']};")
-        w("    pthread_setschedparam(pthread_self(), SCHED_RR, &sp);")
-        if mask:
-            w(f"    ThreadCtl(_NTO_TCTL_RUNMASK, reinterpret_cast<void *>(0x{mask:x}u));")
+        w("    uint32_t gen = ~0u;")
         w("    for (;;) {")
-        if ld["duty_pct"] >= 100:
-            w("        qcs::busy_us(10000);")
-        else:
-            w(f"        qcs::busy_us({ld['duty_pct'] * 100});  // {ld['duty_pct']}% of each 10 ms")
-            w(f"        usleep({(100 - ld['duty_pct']) * 100});")
+        w("        if (uint32_t g = comp.load_gen(); g != gen) {  // at start, and after live tuning")
+        w("            gen = g;")
+        w("            sched_param sp{};")
+        w("            sp.sched_priority = comp.load_prio();")
+        w("            pthread_setschedparam(pthread_self(), SCHED_RR, &sp);")
+        w("            uint32_t m = comp.load_mask() ? comp.load_mask() : (1u << _syspage_ptr->num_cpu) - 1;")
+        w("            ThreadCtl(_NTO_TCTL_RUNMASK, reinterpret_cast<void *>(static_cast<uintptr_t>(m)));")
+        w("        }")
+        w("        const uint32_t duty = comp.load_duty();")
+        w("        if (duty) qcs::busy_us(duty * 100);")
+        w("        if (duty < 100) usleep((100 - duty) * 100);")
         w("    }")
         w("}")
         w("")
+
+    # Live tuning
+    w("// ---- Live tuning: the Studio's \"Apply live\" changes these settings without a rebuild.")
+    w(f"// qcs_monitor writes them to /qcs_{n} and sends a kPulseTune pulse; the event loop")
+    w("// calls this between events, so every call below acts on this component's own thread.")
+    if period:
+        w("static timer_t g_timer{};")
+        w("static int g_timer_coid = -1;")
+    w("static void apply_tune(const qcs::Tune &t) {")
+    w("    char err[64] = \"\";")
+    w("    sched_param sp{};")
+    w("    sp.sched_priority = t.prio;")
+    w("    if (int e = pthread_setschedparam(pthread_self(), t.policy, &sp); e != 0)")
+    w("        std::snprintf(err, sizeof err, \"priority %d refused: %s\", t.prio, strerror(e));")
+    w("    // Runmask 0 means any CPU.")
+    w("    const uint32_t mask = t.runmask ? t.runmask : (1u << _syspage_ptr->num_cpu) - 1;")
+    w("    if (ThreadCtl(_NTO_TCTL_RUNMASK, reinterpret_cast<void *>(static_cast<uintptr_t>(mask))) == -1 && !err[0])")
+    w("        std::snprintf(err, sizeof err, \"runmask 0x%x refused: %s\", mask, strerror(errno));")
+    if period:
+        w("    // The timer pulse carries the priority, and a timer's sigevent is fixed when it is")
+        w("    // created, so a new timer replaces the old one (this also applies the new period).")
+        w("    if (t.period_us) {")
+        w("        sigevent ev{};")
+        w("        SIGEV_PULSE_INIT(&ev, g_timer_coid, t.prio, qcs::kPulseTick, 0);")
+        w("        timer_t tid{};")
+        w("        if (timer_create(CLOCK_MONOTONIC, &ev, &tid) == -1) {")
+        w("            if (!err[0]) std::snprintf(err, sizeof err, \"timer_create: %s\", strerror(errno));")
+        w("        } else {")
+        w("            timer_delete(g_timer);")
+        w("            g_timer = tid;")
+        w("            itimerspec its{};")
+        w("            its.it_value.tv_sec = t.period_us / 1000000;")
+        w("            its.it_value.tv_nsec = (t.period_us % 1000000) * 1000;")
+        w("            its.it_interval = its.it_value;")
+        w("            timer_settime(g_timer, 0, &its, nullptr);")
+        w("            comp.use_timer(g_timer);")
+        w("        }")
+        w("    }")
+    w("    comp.tuned(t, err);  // work per period and per request, deadline, load threads")
+    w("}")
+    w("")
 
     # main
     w("int main() {")
@@ -256,6 +300,7 @@ def component_cpp(model, c):
     w("        comp.log(2, \"ChannelCreate: %s\", strerror(errno));")
     w("        return 1;")
     w("    }")
+    w("    comp.channel(chid);  // so qcs_monitor can wake us for live tuning")
     if srv["enabled"]:
         w(f"    // Register the name so others can name_open({_cstr(n)}); it appears as /dev/name/local/{n}.")
         w("    dispatch_t *dpp = dispatch_create_channel(chid, DISPATCH_FLAG_NOLOCK);")
@@ -274,6 +319,7 @@ def component_cpp(model, c):
         step += 1
     if ld["threads"]:
         w(f"    // {step}. CPU load threads.")
+        w(f"    comp.load_config({ld['priority']}, {ld['duty_pct']}, 0x{mask:x}u);")
         w(f"    for (int i = 0; i < {ld['threads']}; ++i) {{")
         w("        pthread_t lt;")
         w("        pthread_create(&lt, nullptr, load_thread, nullptr);")
@@ -297,8 +343,12 @@ def component_cpp(model, c):
         w("    its.it_interval = its.it_value;")
         w("    timer_settime(tid, 0, &its, nullptr);")
         w("    comp.use_timer(tid);  // lets the runtime measure lateness from the timer's schedule")
+        w("    g_timer = tid;          // live tuning replaces it (apply_tune)")
+        w("    g_timer_coid = self;")
         w("")
         step += 1
+    if srv["enabled"]:
+        w(f"    comp.reply_config({srv['reply_work_us']});")
     w(f"    comp.configured({prio}, {POLICY_N.get(c['policy'], 2)}, 0x{mask:x}u, {period}, {t['deadline_us']}, {work});")
     w(f"    comp.log(0, \"ready: priority {prio} {c['policy']}" + (f", every {period} us" if period else "") + "\");")
     w("")
@@ -316,11 +366,11 @@ def component_cpp(model, c):
     w("        _msg_info info{};")
     w("        rcvid_t rcvid = MsgReceive(chid, &buf, sizeof buf, &info);")
     w("        if (rcvid == -1) continue;")
+    w("        if (qcs::Tune t; comp.tune_pending(t)) apply_tune(t);  // live tuning from the Studio")
     w("        if (rcvid == 0) {  // a pulse")
     w("            if (buf.pulse.code == qcs::kPulseTick) {")
     w("                comp.tick_begin();")
-    if work:
-        w(f"                qcs::busy_us({work});  // the period's work: {work} us")
+    w(f"                qcs::busy_us(comp.work_us());  // the period's work: {work} us (live-tunable)")
     w("                on_tick(tick);")
     for s in c["sends"]:
         T = ident(s["to"])
@@ -342,8 +392,8 @@ def component_cpp(model, c):
     w("        }")
     w("        if (buf.type == qcs::kMsgType) {  // a request from another component")
     w("            comp.got_message();")
-    if srv["reply_work_us"]:
-        w(f"            qcs::busy_us({srv['reply_work_us']});  // work per request")
+    if srv["enabled"]:
+        w(f"            qcs::busy_us(comp.reply_work_us());  // work per request: {srv['reply_work_us']} us (live-tunable)")
     w("            qcs::Reply reply{EOK, buf.msg.seq, comp.value()};")
     w("            on_message(buf.msg, reply);")
     w("            MsgReply(rcvid, EOK, &reply, sizeof reply);")

@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 // QNX Composer Studio runtime (target side).
 //
-// Generated components include this header. It does only two things the
+// Generated components include this header. It does only three things the
 // generated code shouldn't have to spell out every time:
 //   1. publish live statistics to shared memory (/qcs_<name>) for qcs_monitor
-//   2. small helpers: busy work, timing, logging
+//   2. pick up live tuning written by qcs_monitor into the same object (the
+//      generated apply_tune() then makes the QNX calls)
+//   3. small helpers: busy work, timing, logging
 // Every QNX call that configures the component (scheduling, runmask, channels,
 // timers, message passing, resource managers) is written out in the generated
 // file itself, so you can read and change it.
@@ -31,9 +33,10 @@
 
 namespace qcs {
 
-inline constexpr uint32_t kMagic = 0x51435331;  // "QCS1"
+inline constexpr uint32_t kMagic = 0x51435332;  // "QCS2"
 inline constexpr int kPulseTick = _PULSE_CODE_MINAVAIL;      // the component's own timer
 inline constexpr int kPulseUser = _PULSE_CODE_MINAVAIL + 1;  // a pulse from another component
+inline constexpr int kPulseTune = _PULSE_CODE_MINAVAIL + 2;  // qcs_monitor: new live settings
 inline constexpr uint16_t kMsgType = _IO_MAX + 0x51;         // a message from another component
 
 struct Msg {        // what components send each other
@@ -117,6 +120,22 @@ struct Stats {
     double value;                          // free for custom code (set_value)
     char value_label[24];
     uint64_t t_ms;
+    uint32_t reply_work_us;                // work per request (servers)
+    int32_t load_prio;                     // CPU load threads
+    uint32_t load_duty_pct;
+    uint32_t tune_gen;                     // last live-tuning generation applied (0 = none)
+    char tune_err[64];                     // what QNX refused in that tuning, if anything
+};
+
+// Live settings, written by qcs_monitor ("tune" command), read by the component
+// between events. All fields are always set; gen changes on every write.
+struct Tune {
+    uint32_t gen;
+    int32_t prio, policy;    // SCHED_FIFO 1, SCHED_RR 2, SCHED_OTHER 3
+    uint32_t runmask;        // 0 = any CPU
+    uint32_t period_us, work_us, deadline_us, reply_work_us;
+    int32_t load_prio;
+    uint32_t load_duty_pct;
 };
 
 struct Event {
@@ -132,6 +151,8 @@ struct Shm {
     SeqBox<Stats> stats;
     std::atomic<uint32_t> head;
     Event ev[32];
+    int32_t pid, chid;       // where qcs_monitor sends kPulseTune
+    SeqBox<Tune> tune;       // written by qcs_monitor only
 };
 
 class Component {
@@ -172,6 +193,63 @@ public:
         st_.state = kIdle;
         publish();
     }
+
+    // The channel the event loop receives on: qcs_monitor sends kPulseTune here.
+    void channel(int chid) {
+        if (!shm_) return;
+        shm_->chid = chid;
+        shm_->pid = getpid();
+    }
+
+    // Initial settings of the CPU load threads (they follow later live tuning).
+    void load_config(int prio, uint32_t duty_pct, uint32_t runmask) {
+        load_prio_ = prio;
+        load_duty_ = duty_pct;
+        load_mask_ = runmask;
+        st_.load_prio = prio;
+        st_.load_duty_pct = duty_pct;
+    }
+    void reply_config(uint32_t us) { reply_us_ = us; st_.reply_work_us = us; }
+
+    // True when qcs_monitor has written settings this component hasn't applied yet.
+    bool tune_pending(Tune &t) const {
+        return shm_ && shm_->tune.load(t) && t.gen != 0 && t.gen != st_.tune_gen;
+    }
+    // Record what apply_tune() did. err: what QNX refused ("" = everything applied).
+    void tuned(const Tune &t, const char *err) {
+        st_.prio = t.prio;
+        st_.policy = t.policy;
+        st_.runmask = t.runmask;
+        if (t.period_us) {
+            st_.period_us = t.period_us;
+            period_cyc_ = static_cast<double>(t.period_us) * static_cast<double>(cps()) / 1e6;
+            have_latest_ = false;  // the timer was re-armed: re-anchor release times
+        }
+        st_.deadline_us = t.deadline_us ? t.deadline_us : st_.period_us;
+        st_.work_us = t.work_us;
+        reply_us_ = t.reply_work_us;
+        st_.reply_work_us = t.reply_work_us;
+        load_prio_ = t.load_prio;
+        load_duty_ = std::min<uint32_t>(t.load_duty_pct, 100);
+        load_mask_ = t.runmask;
+        load_gen_.fetch_add(1, std::memory_order_release);
+        st_.load_prio = t.load_prio;
+        st_.load_duty_pct = load_duty_;
+        st_.tune_gen = t.gen;
+        std::snprintf(st_.tune_err, sizeof st_.tune_err, "%s", err ? err : "");
+        // Fresh worst cases, so the dashboard shows the effect of the new settings.
+        st_.resp_max_us = st_.jit_max_us = st_.lat_max_us = 0;
+        for (PeerStat &p : st_.peers) p.lat_max_us = 0;
+        publish();
+        if (err && *err) log(1, "live tuning %u: %s", t.gen, err);
+        else log(0, "live tuning %u: priority %d, every %u us, work %u us", t.gen, t.prio, st_.period_us, t.work_us);
+    }
+    uint32_t work_us() const { return st_.work_us; }
+    uint32_t reply_work_us() const { return reply_us_; }
+    int load_prio() const { return load_prio_.load(std::memory_order_relaxed); }
+    uint32_t load_duty() const { return load_duty_.load(std::memory_order_relaxed); }
+    uint32_t load_mask() const { return load_mask_.load(std::memory_order_relaxed); }
+    uint32_t load_gen() const { return load_gen_.load(std::memory_order_acquire); }
 
     // Tell the runtime which timer drives this component, so it can measure
     // lateness from the kernel's own schedule (see tick_begin).
@@ -326,6 +404,9 @@ private:
     double prev_latest_ = 0, prev_release_ = 0;
     float win_ = 0;
     uint32_t seq_ = 0;
+    uint32_t reply_us_ = 0;
+    std::atomic<int> load_prio_{10};
+    std::atomic<uint32_t> load_duty_{0}, load_mask_{0}, load_gen_{0};
 };
 
 // Connect to another component by name (name_open). Returns -1 until it exists.

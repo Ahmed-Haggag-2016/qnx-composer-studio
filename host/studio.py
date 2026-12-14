@@ -14,6 +14,9 @@ Endpoints
   POST /api/compile {model, component}
                               compile one component with q++ -fsyntax-only and map each
                               diagnostic to the custom-code box it came from
+  POST /api/tune    {model}   apply the live-tunable settings (priority, policy, runmask,
+                              period, work, deadline, reply work, load) to the running
+                              system without a rebuild; lists what still needs one
   GET  /api/job               progress of the last run
   GET  /api/live              qcs_monitor snapshot from the VM
   GET  /api/threads           pidin thread state of the running components
@@ -192,6 +195,7 @@ class Job:
     def __init__(self):
         self.lock = threading.Lock()
         self.state, self.log, self.system, self.names, self.t = "idle", [], None, [], 0.0
+        self.model, self.edited = None, []  # what is running: base for live tuning
 
     def snapshot(self):
         with self.lock:
@@ -295,6 +299,7 @@ class Job:
         rc, o = vm(f"cd /data/qcs/{sysn} && chmod +x * && ./start.sh", timeout=40)
         with self.lock:
             self.system, self.names = sysn, names
+            self.model, self.edited = json.loads(json.dumps(m)), list(c["edited"])
         for line in o.splitlines():
             if line.strip():
                 self.say("   " + re.sub(r"\s{2,}", "  ", line.strip()))
@@ -307,12 +312,92 @@ class Job:
         if not r.startswith("ok") and sysn and NAME_RE.match(sysn):
             vm(f"/data/qcs/{sysn}/stop.sh", timeout=20)
         with self.lock:
-            self.names = []
+            self.names, self.model = [], None
             self.log.append(f"stopped {sysn}")
         return {"reply": "stopped"}
 
 
 JOB = Job()
+
+# What live tuning can change in a running component (see apply_tune() in the
+# generated code). Everything else needs Run on QNX (a rebuild).
+TUNABLE = {("priority",), ("policy",), ("cpus",), ("timer", "period_us"), ("timer", "work_us"),
+           ("timer", "deadline_us"), ("server", "reply_work_us"), ("load", "priority"), ("load", "duty_pct")}
+IGNORED = {"label", "description"}  # comments only
+
+
+def _flat(d, prefix=()):
+    for k, v in d.items():
+        if isinstance(v, dict) and k != "overrides":
+            yield from _flat(v, prefix + (k,))
+        else:
+            yield prefix + (k,), v
+
+
+def tune(raw, quiet=False):
+    """Apply live-tunable changes to the running system. Returns what was applied and what wasn't."""
+    with JOB.lock:
+        base, edited, names = JOB.model, JOB.edited, list(JOB.names)
+    def fail(msg):
+        JOB.say("✗ live tuning: " + msg)
+        return {"ok": False, "error": msg}
+
+    if not base or not names:
+        return fail("no system is running: use Run on QNX first")
+    c = check(raw)
+    m = c["model"]
+    if V.has_errors(c["findings"]):
+        return fail("fix the errors in Checks first")
+    if m["system"]["name"] != base["system"]["name"]:
+        return fail(f"the running system is '{base['system']['name']}': use Run on QNX for this one")
+    old = {x["name"]: x for x in base["components"]}
+    new = {x["name"]: x for x in m["components"]}
+    rebuild, applied = [], []
+    for n in sorted(set(old) ^ set(new)):
+        rebuild.append({"component": n, "fields": ["added" if n in new else "removed"]})
+    if m["overrides"] != base["overrides"]:
+        rebuild.append({"component": None, "fields": ["hand-edited files"]})
+    for n, x in new.items():
+        if n not in old:
+            continue
+        a, b = dict(_flat(old[n])), dict(_flat(x))
+        diff = [k for k in set(a) | set(b) if a.get(k) != b.get(k) and k[0] not in IGNORED]
+        live = [k for k in diff if k in TUNABLE]
+        # Turning the timer on or off changes the program's structure.
+        if ("timer", "period_us") in live and (not a.get(("timer", "period_us")) or not b.get(("timer", "period_us"))):
+            live.remove(("timer", "period_us"))  # stays in the rebuild list below
+        other = sorted(".".join(k) for k in diff if k not in live)
+        if other:
+            rebuild.append({"component": n, "fields": other})
+        if not live:
+            continue
+        if f"{n}.cpp" in edited and "apply_tune" not in m["overrides"].get(f"{n}.cpp", ""):
+            rebuild.append({"component": n, "fields": [f"{n}.cpp is edited by hand without apply_tune()"]})
+            continue
+        t, srv, ld = x["timer"], x["server"], x["load"]
+        period = t["period_us"] if old[n]["timer"]["period_us"] and t["period_us"] else old[n]["timer"]["period_us"]
+        args = [x["priority"], codegen.POLICY_N.get(x["policy"], 2), codegen._mask(x["cpus"]), period, t["work_us"],
+                t["deadline_us"], srv["reply_work_us"], ld["priority"], ld["duty_pct"]]
+        cmd = f"tune {n} " + " ".join(str(int(v)) for v in args)
+        r = LIVE.call(cmd)
+        ok = r.startswith("ok")
+        applied.append({"component": n, "fields": sorted(".".join(k) for k in live), "ok": ok,
+                        "gen": int(r.split()[1]) if ok else None, "reply": r or "qcs_monitor not reachable"})
+        if ok:
+            # The running system now has these values: later diffs start from here.
+            for k in live:
+                d = old[n]
+                for part in k[:-1]:
+                    d = d[part]
+                d[k[-1]] = b[k]
+    for x in applied:
+        JOB.say(f"⚡ {x['component']}: {', '.join(x['fields'])} applied live (tuning {x['gen']})" if x["ok"]
+                else f"✗ {x['component']}: live tuning failed: {x['reply']}")
+    for x in rebuild:
+        JOB.say(f"… {x['component'] or 'system'}: {', '.join(x['fields'])}: needs Run on QNX (rebuild)")
+    if not applied and not rebuild and not quiet:
+        JOB.say("⚡ nothing to change: QNX already runs these settings")
+    return {"ok": all(x["ok"] for x in applied), "applied": applied, "rebuild": rebuild}
 
 
 class Live:
@@ -458,6 +543,9 @@ class Handler(BaseHTTPRequestHandler):
             if not NAME_RE.match(name):
                 return self._send(200, {"ok": False, "error": "invalid component name"})
             return self._send(200, compile_component(b.get("model") or {}, name))
+        if self.path == "/api/tune":
+            b = self._body()
+            return self._send(200, tune(b.get("model") or {}, quiet=bool(b.get("auto"))))
         if self.path == "/api/stop":
             return self._send(200, JOB.stop())
         self._send(404, {"error": "not found"})

@@ -84,6 +84,15 @@ JSON. Every field has a default (see [`host/composer/model.py`](../host/composer
 
 **Generated components** include [`runtime/qcs_runtime.h`](../runtime/qcs_runtime.h). It publishes statistics to `/qcs_<name>` (`shm_open`, single-writer seqlock) and offers `comp.log()`, `comp.set_value()` and `qcs::busy_us()`.
 
+**Live tuning.** The same object holds a `Tune` block (another seqlock, written only by `qcs_monitor`) plus the component's pid and channel id. The flow:
+
+1. `/api/tune` compares the model with the one running (kept by the server since **Run on QNX**). Changes to priority, policy, cpus, `timer.period_us`/`work_us`/`deadline_us`, `server.reply_work_us`, `load.priority`/`duty_pct` are sent; anything else is reported as needing a rebuild, as is a file edited by hand that has no `apply_tune()`. Turning the timer on or off is structural. Checks with errors block it.
+2. `qcs_monitor` `tune …` stores the settings with a new generation number and sends `kPulseTune` on a connection it keeps open (`ConnectDetach` would deliver `_PULSE_CODE_DISCONNECT` at the monitor's priority 60, which the receiving thread would then show).
+3. The component's event loop checks for a new generation after every `MsgReceive` and calls the generated `apply_tune()`: `pthread_setschedparam`, `ThreadCtl(_NTO_TCTL_RUNMASK)` (0 = all CPUs), and for timer components `timer_create` + `timer_delete` + `timer_settime`, since the pulse priority is fixed in the timer's `sigevent`. Work values are read from the runtime on every period/request; load threads re-apply priority and runmask when the generation changes and read the duty every 10 ms.
+4. `comp.tuned()` records the generation and anything QNX refused (`tune_gen`, `tune_err` in `get`), resets the worst-case values so the effect is visible, and logs it.
+
+Measured on the ECU example: brake 1 ms → 5 ms gave 1001 → 200 periods/s; runmask 0x2 confirmed by `pidin`; brake at priority 8 on CPU1 under the 70% load: 79 misses/s, back at 90: 0.
+
 Where the system data comes from (all in `qcs_monitor`, no SSH):
 
 | Data | Source |
@@ -96,11 +105,12 @@ Where the system data comes from (all in `qcs_monitor`, no SSH):
 
 How response times are measured: at each period, `timer_gettime()` gives the time to the next expiry, so the latest expiry was that minus the period. Counting expirations gives the backlog of queued pulses (QNX queues timer pulses rather than dropping them). Response = completion minus that release time. If k expirations happened since the previous period, the pulse being handled is the oldest of them (released k−1 periods before the latest); if none did, it was queued and released one period after the previous one. Each k ≥ 1 re-anchors on the kernel's expiry time, so a rounding glitch costs at most one sample. (Two earlier versions, "first release + n × period" and a running expiration count, drifted or got stuck after one VM stall and reported false misses.)
 
-**`qcs_monitor`** runs as root at priority 60. It maps every `/dev/shmem/qcs_*` object read-only, and remaps when an object is recreated (new inode, or its process is gone). It serves TCP 8090:
+**`qcs_monitor`** runs as root at priority 60. It maps every `/dev/shmem/qcs_*` object (read-write, for live tuning), and remaps when an object is recreated (new inode, or its process is gone). It serves TCP 8090:
 
 | Command | Reply |
 |---|---|
 | `get` | `{"now", "cpus", "system":{cpu_busy[], ram_total, ram_free, procs, threads, uptime_s, cycles_per_sec}, "components":[{name, pid, alive, prio, ticks, misses, jit/resp/lat (now, max), state, peer, value, peers[{to, kind, count, errors, lat_us, lat_max_us}], threads[{tid, prio, real_prio, policy, state, cpu, cpu_pct, blocked_pid, blocked_ms}], events[]…}]}` |
+| `tune <name> <prio> <policy> <runmask> <period_us> <work_us> <deadline_us> <reply_work_us> <load_prio> <load_duty_pct>` | `ok <gen>`: writes the live settings and pulses the component (values are range-checked) |
 | `stopall` | kills every known component; used before each run because a model's load can starve sshd |
 
 ## 5b. Editing model
@@ -120,6 +130,7 @@ How response times are measured: at each period, `timer_gettime()` gives the tim
 | `GET /api/job` | | `{state, log, system, names}` |
 | `POST /api/stop` | | stops the running system |
 | `POST /api/compile` | `{model, component}` | `{ok, seconds, diagnostics:[{kind, msg, hook, line, col, file_line}], edited_by_hand}`: compiles that component's file (`q++ -c`, since `q++` links even with `-fsyntax-only`) and maps each diagnostic between `// >>> custom code: <hook>` and `// <<< custom code: <hook>` to the hook and the line in it. An error just after a hook ("expected ';' before '}'") is put on the hook's last line. An unbalanced bracket in a hook is reported there, and the compiler's follow-on errors are dropped |
+| `POST /api/tune` | `{model, auto}` | `{ok, applied:[{component, fields, ok, gen, reply}], rebuild:[{component, fields}]}`; also written to the run log |
 | `GET /api/live` | | monitor snapshot |
 | `GET /api/threads` | | `pidin -F "%a %b %p %J %l %i"` rows for the running components |
 | `GET /api/templates`, `/api/template?name=` | | examples |

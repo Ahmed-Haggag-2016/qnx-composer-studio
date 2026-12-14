@@ -1,12 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
-// qcs_monitor: reads every component's /qcs_<name> statistics (read-only) and
-// serves them as JSON on TCP 8090 for the Composer Studio dashboard.
+// qcs_monitor: reads every component's /qcs_<name> statistics and serves them as
+// JSON on TCP 8090 for the Composer Studio dashboard; writes live tuning back.
 //
 //   get      -> {"now":..., "system":{...}, "components":[{...}, ...]}
 //               system: per-CPU load (from procnto's idle threads), RAM, process
 //               and thread counts. Per component: its threads straight from the
 //               kernel (DCMD_PROC_TIDSTATUS): priority, state, CPU, CPU time,
 //               what it's blocked on.
+//   tune <name> <prio> <policy> <runmask> <period_us> <work_us> <deadline_us> <reply_work_us>
+//               <load_prio> <load_duty_pct>
+//            -> "ok <gen>": writes the settings into /qcs_<name> and wakes the component
+//               with a kPulseTune pulse; its generated apply_tune() makes the QNX calls
+//               and reports back (tune_gen, tune_err in "get").
 //   stopall  -> ends every component it knows about. The Studio uses this instead
 //               of SSH, because a model's CPU load can starve sshd (priority 10).
 //
@@ -32,9 +37,15 @@
 namespace {
 
 struct Mapped {
-    const qcs::Shm *shm = nullptr;
+    qcs::Shm *shm = nullptr;
     ino_t ino = 0;  // start.sh deletes and recreates the object: a new inode means remap
+    int coid = -1;  // connection to the component's channel for kPulseTune, kept open:
+                    // detaching sends it a _PULSE_CODE_DISCONNECT at our priority (60)
 };
+void unmap(Mapped &m) {
+    if (m.coid != -1) ConnectDetach(m.coid);
+    munmap(m.shm, sizeof(qcs::Shm));
+}
 std::map<std::string, Mapped> g_comps;
 
 void rescan() {
@@ -56,22 +67,22 @@ void rescan() {
             bool gone = it->second.shm && it->second.shm->stats.load(st) && st.pid > 0 && kill(st.pid, 0) == -1 &&
                         errno == ESRCH;
             if (it->second.ino == cur.st_ino && !gone) continue;
-            munmap(const_cast<qcs::Shm *>(it->second.shm), sizeof(qcs::Shm));
+            unmap(it->second);
             g_comps.erase(it);
         }
-        int fd = shm_open(path.c_str(), O_RDONLY, 0);
+        int fd = shm_open(path.c_str(), O_RDWR, 0);
         if (fd < 0) continue;
         struct stat st{};
         if (fstat(fd, &st) == 0 && st.st_size >= static_cast<off_t>(sizeof(qcs::Shm))) {
-            void *p = mmap(nullptr, sizeof(qcs::Shm), PROT_READ, MAP_SHARED, fd, 0);
-            if (p != MAP_FAILED) g_comps[name] = Mapped{static_cast<const qcs::Shm *>(p), cur.st_ino};
+            void *p = mmap(nullptr, sizeof(qcs::Shm), PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+            if (p != MAP_FAILED) g_comps[name] = Mapped{static_cast<qcs::Shm *>(p), cur.st_ino};
         }
         close(fd);
     }
     closedir(d);
     for (auto it = g_comps.begin(); it != g_comps.end();) {
         if (!seen.count(it->first)) {
-            munmap(const_cast<qcs::Shm *>(it->second.shm), sizeof(qcs::Shm));
+            unmap(it->second);
             it = g_comps.erase(it);
         } else {
             ++it;
@@ -181,6 +192,9 @@ std::string snapshot() {
         esc(s, st.peer, sizeof st.peer);
         s += ",\"value_label\":";
         esc(s, st.value_label, sizeof st.value_label);
+        appendf(s, ",\"reply_work_us\":%u,\"load_prio\":%d,\"load_duty_pct\":%u,\"tune_gen\":%u,\"tune_err\":",
+                st.reply_work_us, st.load_prio, st.load_duty_pct, st.tune_gen);
+        esc(s, st.tune_err, sizeof st.tune_err);
         s += ",\"peers\":[";
         bool pf = true;
         for (const qcs::PeerStat &p : st.peers) {
@@ -281,6 +295,41 @@ std::string stopall() {
     return "ok " + std::to_string(n) + "\n";
 }
 
+uint32_t g_tune_gen = 0;
+
+std::string tune(const std::string &line) {
+    char name[40] = "";
+    qcs::Tune t{};
+    if (std::sscanf(line.c_str(), "tune %39s %d %d %u %u %u %u %u %d %u", name, &t.prio, &t.policy, &t.runmask,
+                    &t.period_us, &t.work_us, &t.deadline_us, &t.reply_work_us, &t.load_prio,
+                    &t.load_duty_pct) != 10)
+        return "error usage: tune <name> <prio> <policy> <runmask> <period_us> <work_us> <deadline_us> "
+               "<reply_work_us> <load_prio> <load_duty_pct>\n";
+    if (t.prio < 1 || t.prio > 255 || t.policy < 1 || t.policy > 3 || t.load_duty_pct > 100 || t.load_prio < 1 ||
+        t.load_prio > 255 || (t.period_us && t.period_us < 100) || t.period_us > 10000000 || t.work_us > 10000000 ||
+        t.reply_work_us > 10000000)
+        return "error value out of range\n";
+    rescan();
+    auto it = g_comps.find(name);
+    if (it == g_comps.end() || !it->second.shm || it->second.shm->magic != qcs::kMagic)
+        return "error not running\n";
+    Mapped &mp = it->second;
+    qcs::Shm *shm = mp.shm;
+    qcs::Stats st{};
+    shm->stats.load(st);
+    t.gen = std::max(g_tune_gen, st.tune_gen) + 1;
+    g_tune_gen = t.gen;
+    shm->tune.store(t);
+    // Wake its event loop; otherwise a component without a timer or traffic would
+    // only see the settings at its next message.
+    if (shm->pid > 0 && shm->chid >= 0) {
+        if (mp.coid == -1) mp.coid = ConnectAttach(0, shm->pid, shm->chid, _NTO_SIDE_CHANNEL, 0);
+        if (mp.coid == -1 || MsgSendPulse(mp.coid, t.prio, qcs::kPulseTune, 0) == -1)
+            return "ok " + std::to_string(t.gen) + " (no pulse: " + strerror(errno) + ")\n";
+    }
+    return "ok " + std::to_string(t.gen) + "\n";
+}
+
 bool serve(int c, std::string &buf) {
     char chunk[512];
     ssize_t n = recv(c, chunk, sizeof chunk, 0);
@@ -292,7 +341,10 @@ bool serve(int c, std::string &buf) {
         std::string line = buf.substr(0, pos);
         buf.erase(0, pos + 1);
         if (!line.empty() && line.back() == '\r') line.pop_back();
-        std::string out = line == "get" ? snapshot() : line == "stopall" ? stopall() : "error unknown command\n";
+        std::string out = line == "get"                   ? snapshot()
+                          : line == "stopall"             ? stopall()
+                          : line.compare(0, 5, "tune ") == 0 ? tune(line)
+                                                            : "error unknown command\n";
         if (send(c, out.data(), out.size(), 0) < 0) return false;
     }
     return true;
