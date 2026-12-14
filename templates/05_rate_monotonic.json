@@ -1,0 +1,52 @@
+{
+  "title": "5 \u00b7 Rate-monotonic priorities",
+  "summary": "Three periodic tasks. The fast one has the lowest priority, so it misses deadlines.",
+  "lesson": "Give shorter periods higher priorities (rate-monotonic order). Swap the priorities of 'fast' and 'slow' and the misses go away. All three are pinned to CPU0, so they really share one CPU on the 2-CPU VM.",
+  "model": {
+    "system": {
+      "name": "ratemono",
+      "cpus": 1
+    },
+    "components": [
+      {
+        "name": "fast",
+        "priority": 10,
+        "policy": "FIFO",
+        "timer": {
+          "period_us": 2000,
+          "work_us": 600,
+          "deadline_us": 2000
+        },
+        "cpus": [
+          0
+        ]
+      },
+      {
+        "name": "medium",
+        "priority": 20,
+        "policy": "FIFO",
+        "timer": {
+          "period_us": 5000,
+          "work_us": 1000,
+          "deadline_us": 5000
+        },
+        "cpus": [
+          0
+        ]
+      },
+      {
+        "name": "slow",
+        "priority": 30,
+        "policy": "FIFO",
+        "timer": {
+          "period_us": 20000,
+          "work_us": 4000,
+          "deadline_us": 20000
+        },
+        "cpus": [
+          0
+        ]
+      }
+    ]
+  }
+}

@@ -1,0 +1,131 @@
+# SPDX-License-Identifier: Apache-2.0
+"""The Composer Studio system model: defaults and normalisation.
+
+A model is plain JSON. Everything has a default, so a minimal component is
+just {"name": "brake"}. normalize() fills in the rest and never raises; the
+validator reports problems instead.
+
+{
+  "system": {"name": "demo", "description": "...", "cpus": 2, "image": "develop"},
+  "components": [{
+      "name": "brake",                    # process name, channel name, file name
+      "description": "",
+      "priority": 50,                     # 1..254
+      "policy": "FIFO",                   # FIFO | RR | OTHER
+      "cpus": [],                         # [] = any CPU, [0] = CPU0 only, ...
+      "user": 0,                          # uid (and gid); 0 = pick 3xx automatically
+      "security_type": "",                # "" = qcs_<name>_t
+      "abilities": [],                    # extra policy abilities, e.g. ["mem_phys"]
+      "timer":  {"period_us": 0, "work_us": 0, "deadline_us": 0},   # period 0 = no timer
+      "server": {"enabled": false, "reply_work_us": 0, "priority_inheritance": true},
+      "resmgr": {"path": "", "priority": 0},                         # "" = none
+      "sends":  [{"to": "steering", "kind": "send", "every": 1, "payload": ""}],
+      "load":   {"threads": 0, "priority": 10, "duty_pct": 100},
+      "code":   {"includes": "", "globals": "", "init": "", "tick": "", "message": "",
+                 "pulse": "", "write": ""}
+  }],
+  "overrides": {"brake.cpp": "<file text edited by hand>"}
+}
+"""
+import copy
+import re
+
+POLICIES = ("FIFO", "RR", "OTHER")
+CODE_HOOKS = ("includes", "globals", "init", "tick", "message", "pulse", "write")
+
+DEFAULT_COMPONENT = {
+    "name": "",
+    "description": "",
+    "priority": 10,
+    "policy": "RR",
+    "cpus": [],
+    "user": 0,
+    "security_type": "",
+    "abilities": [],
+    "timer": {"period_us": 0, "work_us": 0, "deadline_us": 0},
+    "server": {"enabled": False, "reply_work_us": 0, "priority_inheritance": True},
+    "resmgr": {"path": "", "priority": 0},
+    "sends": [],
+    "load": {"threads": 0, "priority": 10, "duty_pct": 100},
+    "code": {k: "" for k in CODE_HOOKS},
+}
+DEFAULT_SEND = {"to": "", "kind": "send", "every": 1, "payload": ""}
+DEFAULT_SYSTEM = {"name": "system", "description": "", "cpus": 2, "image": "develop"}
+
+
+def _int(v, default, lo=None, hi=None):
+    try:
+        v = int(v)
+    except (TypeError, ValueError):
+        return default
+    if lo is not None:
+        v = max(lo, v)
+    if hi is not None:
+        v = min(hi, v)
+    return v
+
+
+def _merge(default, given):
+    out = copy.deepcopy(default)
+    if isinstance(given, dict):
+        for k, v in given.items():
+            if k in out and isinstance(out[k], dict) and isinstance(v, dict):
+                out[k] = _merge(out[k], v)
+            elif k in out:
+                out[k] = v
+    return out
+
+
+def safe_name(s):
+    """Lower-case identifier usable as a file, process, channel and type name."""
+    s = re.sub(r"[^a-z0-9_]", "_", str(s).lower())
+    return s[:24] or "component"
+
+
+def normalize(model):
+    m = model if isinstance(model, dict) else {}
+    out = {"system": _merge(DEFAULT_SYSTEM, m.get("system")), "components": [], "overrides": {}}
+    out["system"]["cpus"] = _int(out["system"]["cpus"], 2, 1, 32)
+    out["system"]["name"] = safe_name(out["system"]["name"])
+    for i, c in enumerate(m.get("components") or []):
+        n = _merge(DEFAULT_COMPONENT, c)
+        n["name"] = str(n["name"] or f"c{i}")
+        n["priority"] = _int(n["priority"], 10)
+        n["policy"] = str(n["policy"]).upper()
+        n["cpus"] = [_int(x, 0) for x in (n["cpus"] or []) if str(x).strip() != ""]
+        n["user"] = _int(n["user"], 0, 0, 65535)
+        for k in ("period_us", "work_us", "deadline_us"):
+            n["timer"][k] = _int(n["timer"][k], 0, 0)
+        n["server"]["enabled"] = bool(n["server"]["enabled"])
+        n["server"]["priority_inheritance"] = bool(n["server"]["priority_inheritance"])
+        n["server"]["reply_work_us"] = _int(n["server"]["reply_work_us"], 0, 0)
+        n["resmgr"]["path"] = str(n["resmgr"]["path"] or "")
+        n["resmgr"]["priority"] = _int(n["resmgr"]["priority"], 0, 0)
+        n["load"]["threads"] = _int(n["load"]["threads"], 0, 0, 16)
+        n["load"]["priority"] = _int(n["load"]["priority"], 10)
+        n["load"]["duty_pct"] = _int(n["load"]["duty_pct"], 100, 1, 100)
+        n["sends"] = [_merge(DEFAULT_SEND, s) for s in (n["sends"] or []) if isinstance(s, dict)]
+        for s in n["sends"]:
+            s["every"] = _int(s["every"], 1, 1)
+            s["kind"] = "pulse" if s["kind"] == "pulse" else "send"
+            s["to"] = str(s["to"])
+            s["payload"] = str(s["payload"])[:200]
+        n["abilities"] = [str(a) for a in (n["abilities"] or [])]
+        n["code"] = {k: str(n["code"].get(k, "") or "") for k in CODE_HOOKS}
+        out["components"].append(n)
+    # Auto users: 301, 302, ... for components that didn't pick one.
+    for i, c in enumerate(out["components"]):
+        if c["user"] == 0 and c.get("_root") is not True:
+            c["user"] = 301 + i
+    ov = m.get("overrides") or {}
+    out["overrides"] = {str(k): str(v) for k, v in ov.items() if isinstance(v, str)}
+    return out
+
+
+def ident(name):
+    """C identifier for a component name."""
+    return re.sub(r"[^A-Za-z0-9_]", "_", name)
+
+
+def sec_type(c):
+    return c["security_type"] or f"qcs_{ident(c['name'])}_t"

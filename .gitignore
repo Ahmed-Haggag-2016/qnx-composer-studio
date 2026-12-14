@@ -1,0 +1,8 @@
+build/
+work/
+keys/
+vm/*/output/
+vm/*/local/
+vm/*/*.log
+vm/*/qemu.pid
+__pycache__/

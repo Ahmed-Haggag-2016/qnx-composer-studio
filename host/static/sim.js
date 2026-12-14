@@ -1,0 +1,238 @@
+// SPDX-License-Identifier: Apache-2.0
+// QNX Composer Studio: instant scheduling simulator.
+//
+// Simulates a (normalised) model in 10 µs steps, using the QNX rules that
+// decide timing: fixed-priority preemptive scheduling on several CPUs, runmasks,
+// FIFO vs round-robin (4 ms time slice), one thread per component that handles
+// its timer pulses and incoming messages, blocking MsgSend with or without
+// priority inheritance, pulses, and CPU-load threads.
+//
+// It's a model, not QNX: kernel overheads, caches and interrupts are ignored.
+// "Run on QNX" measures the real thing so you can compare.
+"use strict";
+
+const SIM = (() => {
+  const DT = 10;          // µs per step
+  const RR_SLICE = 4000;  // µs, QNX default round-robin time slice
+  const PULSE_US = 5;     // cost of handling a pulse
+  const STEP_SEND_US = 3; // kernel cost of a send/reply pair (very rough)
+
+  function simulate(model, horizonMs = 200) {
+    const comps = model.components || [];
+    const ncpu = Math.max(1, (model.system && model.system.cpus) || 2);
+    const all = (1 << ncpu) - 1;
+    const byName = {};
+    const threads = [];
+    let seqCounter = 0;
+
+    // One "main" thread per component, plus its load threads.
+    comps.forEach((c, ci) => {
+      const mask = c.cpus && c.cpus.length ? c.cpus.reduce((m, x) => m | (1 << x), 0) & all : all;
+      const t = {id: threads.length, comp: ci, name: c.name, kind: "main", base: c.priority, policy: c.policy,
+                 mask: mask || all, jobs: [], job: null, state: "idle", seq: 0, slice: RR_SLICE, cpu: -1,
+                 blockedOn: null, prio: c.priority};
+      byName[c.name] = t;
+      threads.push(t);
+      for (let i = 0; i < (c.load ? c.load.threads : 0); i++) {
+        threads.push({id: threads.length, comp: ci, name: c.name + "·load", kind: "load", base: c.load.priority,
+                      policy: "RR", mask: mask || all, duty: c.load.duty_pct, state: "ready", seq: seqCounter++,
+                      slice: RR_SLICE, cpu: -1, prio: c.load.priority, phase: (i * 1373) % 10000});
+      }
+    });
+
+    const stats = comps.map(c => ({name: c.name, releases: 0, done: 0, misses: 0, respMax: 0, respSum: 0,
+                                   lateMax: 0, blockedMax: 0, blocked: 0, run: 0, waitCpu: 0, overruns: 0}));
+    const cpuBusy = new Array(ncpu).fill(0);
+    // Timeline: per component lane and per CPU, run-length segments.
+    const lanes = comps.map(() => []);
+    const cpuLanes = Array.from({length: ncpu}, () => []);
+    const push = (arr, t, v) => {
+      const last = arr[arr.length - 1];
+      if (last && last.v === v && last.end === t) last.end = t + DT;
+      else arr.push({start: t, end: t + DT, v});
+    };
+
+    const ready = t => { t.state = "ready"; t.seq = seqCounter++; };
+    const deadline = c => (c.timer.deadline_us || c.timer.period_us);
+
+    // Pick the next job for a main thread: highest priority first (QNX queues
+    // pulses and messages by priority), then arrival order.
+    function nextJob(t) {
+      if (!t.jobs.length) return null;
+      let bi = 0;
+      for (let i = 1; i < t.jobs.length; i++) {
+        const a = t.jobs[i], b = t.jobs[bi];
+        if (a.prio > b.prio || (a.prio === b.prio && a.arrive < b.arrive)) bi = i;
+      }
+      return t.jobs.splice(bi, 1)[0];
+    }
+
+    function effPrio(t) {
+      if (t.kind === "load") return t.base;
+      const c = comps[t.comp];
+      let p = t.job ? t.job.runPrio : t.base;
+      // Priority inheritance: a busy server also runs at the priority of the
+      // highest client waiting on it.
+      if (c.server.enabled && c.server.priority_inheritance) {
+        for (const j of t.jobs) if (j.type === "req") p = Math.max(p, j.prio);
+      }
+      return p;
+    }
+
+    function startJob(t, now) {
+      t.job = nextJob(t);
+      if (!t.job) { t.state = "idle"; return; }
+      t.job.started = t.job.started ?? now;
+      ready(t);
+    }
+
+    function deliver(target, job, now) {
+      job.arrive = now;
+      target.jobs.push(job);
+      if (target.state === "idle") startJob(target, now);
+    }
+
+    // Advance a main thread's job by one step of CPU time.
+    function advance(t, now) {
+      const j = t.job;
+      if (j.left > 0) { j.left -= DT; if (j.left > 0) return; }
+      // Step finished: move to the next one.
+      while (j.steps.length) {
+        const s = j.steps.shift();
+        if (s.work) { j.left = s.work; return; }
+        if (s.pulse) {
+          const tgt = byName[s.pulse];
+          if (tgt) deliver(tgt, {type: "pulse", prio: t.prio, runPrio: t.prio, left: PULSE_US, steps: []}, now);
+          continue;
+        }
+        if (s.send) {
+          const tgt = byName[s.send];
+          if (!tgt || !comps[tgt.comp].server.enabled) continue;
+          const sc = comps[tgt.comp];
+          const pi = sc.server.priority_inheritance;
+          deliver(tgt, {type: "req", client: t, prio: t.prio, runPrio: pi ? t.prio : sc.priority,
+                        left: (sc.server.reply_work_us || 0) + STEP_SEND_US, steps: []}, now);
+          t.state = "blocked";
+          t.blockedOn = tgt.name;
+          t.blockStart = now;
+          return;
+        }
+      }
+      finishJob(t, now);
+    }
+
+    function finishJob(t, now) {
+      const j = t.job, c = comps[t.comp], st = stats[t.comp];
+      if (j.type === "tick") {
+        const resp = now + DT - j.release;
+        st.done++;
+        st.respMax = Math.max(st.respMax, resp);
+        st.respSum += resp;
+        st.lateMax = Math.max(st.lateMax, j.started - j.release);
+        if (resp > deadline(c)) st.misses++;
+      } else if (j.type === "req") {
+        const cl = j.client;
+        const bs = stats[cl.comp];
+        const waited = now + DT - cl.blockStart;
+        bs.blockedMax = Math.max(bs.blockedMax, waited);
+        cl.blockedOn = null;
+        cl.state = "ready";
+        cl.seq = seqCounter++;
+      }
+      t.job = null;
+      startJob(t, now + DT);
+    }
+
+    const horizon = horizonMs * 1000;
+    const nextRelease = comps.map(c => (c.timer.period_us ? 0 : Infinity));
+    for (let now = 0; now < horizon; now += DT) {
+      // 1. Timer releases.
+      comps.forEach((c, ci) => {
+        while (now >= nextRelease[ci]) {
+          const t = byName[c.name];
+          const steps = [{work: c.timer.work_us}];
+          for (const s of c.sends) {
+            const n = stats[ci].releases;
+            if (n % Math.max(1, s.every) === 0) steps.push(s.kind === "pulse" ? {pulse: s.to} : {send: s.to});
+          }
+          if (t.job && t.job.type === "tick") stats[ci].overruns++;
+          deliver(t, {type: "tick", release: nextRelease[ci], prio: c.priority, runPrio: c.priority, left: 0, steps}, now);
+          stats[ci].releases++;
+          nextRelease[ci] += c.timer.period_us;
+        }
+      });
+      // 2. Load threads follow their duty cycle (busy duty% of each 10 ms).
+      for (const t of threads) {
+        if (t.kind !== "load") continue;
+        const busy = ((now + t.phase) % 10000) < t.duty * 100;
+        if (busy && t.state === "sleep") ready(t);
+        if (!busy && t.state !== "sleep") { t.state = "sleep"; t.cpu = -1; }
+      }
+      // 3. Effective priorities, then schedule: highest priority first; within a
+      //    priority, the thread that has waited longest (queue order).
+      const cand = threads.filter(t => t.state === "ready" || t.state === "running");
+      for (const t of cand) t.prio = effPrio(t);
+      cand.sort((a, b) => b.prio - a.prio || a.seq - b.seq);
+      const cpuTaken = new Array(ncpu).fill(null);
+      const chosen = new Set();
+      for (const t of cand) {
+        let cpu = -1;
+        if (t.cpu >= 0 && (t.mask >> t.cpu) & 1 && !cpuTaken[t.cpu]) cpu = t.cpu;   // stay put if possible
+        else for (let k = 0; k < ncpu; k++) if ((t.mask >> k) & 1 && !cpuTaken[k]) { cpu = k; break; }
+        if (cpu < 0) continue;
+        cpuTaken[cpu] = t;
+        chosen.add(t);
+        t.cpu = cpu;
+      }
+      for (const t of cand) {
+        if (chosen.has(t)) {
+          t.state = "running";
+        } else if (t.state === "running") {
+          // Preempted: QNX puts it at the head of its priority's ready queue.
+          t.state = "ready";
+          t.seq = -1e9 + t.seq;
+          t.cpu = -1;
+        }
+      }
+      // 4. Record and run one step.
+      comps.forEach((c, ci) => {
+        const t = byName[c.name];
+        const v = t.state === "running" ? "run" : t.state === "ready" ? "wait" : t.state === "blocked" ? "blocked" : null;
+        if (v) push(lanes[ci], now, v);
+        if (v === "run") stats[ci].run += DT;
+        if (v === "wait") stats[ci].waitCpu += DT;
+      });
+      for (let k = 0; k < ncpu; k++) {
+        const t = cpuTaken[k];
+        if (t) { cpuBusy[k] += DT; push(cpuLanes[k], now, t.kind === "load" ? `${t.comp}L` : `${t.comp}`); }
+      }
+      for (const t of chosen) {
+        if (t.kind === "main") advance(t, now);
+        if (t.policy === "RR") {
+          t.slice -= DT;
+          if (t.slice <= 0 && t.state === "running") {  // time slice used up: back of the queue
+            t.slice = RR_SLICE;
+            t.state = "ready";
+            t.seq = seqCounter++;
+          }
+        }
+      }
+      for (const t of threads) if (t.state === "blocked" && t.kind === "main") stats[t.comp].blocked += DT;
+    }
+
+    const secs = horizon / 1e6;
+    return {
+      horizon, ncpu, lanes, cpuLanes,
+      cpuLoad: cpuBusy.map(b => b / horizon),
+      stats: stats.map((s, i) => ({
+        ...s,
+        respAvg: s.done ? s.respSum / s.done : 0,
+        missRate: s.misses / secs,
+        cpuShare: s.run / horizon,
+        periodic: !!comps[i].timer.period_us,
+        deadline: deadline(comps[i]),
+      })),
+    };
+  }
+  return {simulate, DT};
+})();

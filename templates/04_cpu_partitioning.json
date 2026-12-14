@@ -1,0 +1,39 @@
+{
+  "title": "4 \u00b7 CPU partitioning with runmasks",
+  "summary": "A control loop at the same priority as a background load. Pinning them to different CPUs isolates them.",
+  "lesson": "ThreadCtl(_NTO_TCTL_RUNMASK) restricts a thread to some CPUs. Change the control loop's CPU from 1 to 0 and watch its waiting time disappear.",
+  "model": {
+    "system": {
+      "name": "partition",
+      "cpus": 2
+    },
+    "components": [
+      {
+        "name": "loop",
+        "priority": 10,
+        "policy": "RR",
+        "cpus": [
+          1
+        ],
+        "timer": {
+          "period_us": 5000,
+          "work_us": 500,
+          "deadline_us": 5000
+        }
+      },
+      {
+        "name": "batch",
+        "description": "Background computation",
+        "priority": 10,
+        "cpus": [
+          1
+        ],
+        "load": {
+          "threads": 2,
+          "priority": 10,
+          "duty_pct": 100
+        }
+      }
+    ]
+  }
+}

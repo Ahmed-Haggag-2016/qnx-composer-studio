@@ -1,0 +1,273 @@
+// SPDX-License-Identifier: Apache-2.0
+// QNX Composer Studio runtime (target side).
+//
+// Generated components include this header. It does only two things the
+// generated code shouldn't have to spell out every time:
+//   1. publish live statistics to shared memory (/qcs_<name>) for qcs_monitor
+//   2. small helpers: busy work, timing, logging
+// Every QNX call that configures the component (scheduling, runmask, channels,
+// timers, message passing, resource managers) is written out in the generated
+// file itself, so you can read and change it.
+#pragma once
+
+#include <algorithm>
+#include <atomic>
+#include <cerrno>
+#include <cmath>
+#include <cstdarg>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <fcntl.h>
+#include <sys/mman.h>
+#include <sys/dispatch.h>
+#include <sys/neutrino.h>
+#include <sys/stat.h>
+#include <sys/syspage.h>
+#include <time.h>
+#include <type_traits>
+#include <unistd.h>
+
+namespace qcs {
+
+inline constexpr uint32_t kMagic = 0x51435331;  // "QCS1"
+inline constexpr int kPulseTick = _PULSE_CODE_MINAVAIL;      // the component's own timer
+inline constexpr int kPulseUser = _PULSE_CODE_MINAVAIL + 1;  // a pulse from another component
+inline constexpr uint16_t kMsgType = _IO_MAX + 0x51;         // a message from another component
+
+struct Msg {        // what components send each other
+    uint16_t type;  // kMsgType
+    uint16_t len;   // payload bytes used
+    uint32_t seq;
+    uint64_t sent_cycles;
+    char payload[240];
+};
+struct Reply {
+    int32_t status;
+    uint32_t seq;
+    double value;   // the server's "value" (see Component::set_value)
+};
+
+inline uint64_t cps() { return SYSPAGE_ENTRY(qtime)->cycles_per_sec; }
+inline double cycles_to_us(uint64_t c) { return static_cast<double>(c) * 1e6 / static_cast<double>(cps()); }
+inline uint64_t now_ms() {
+    timespec ts{};
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return static_cast<uint64_t>(ts.tv_sec) * 1000ull + static_cast<uint64_t>(ts.tv_nsec) / 1000000ull;
+}
+
+// Burn CPU for `us` microseconds: stands in for real computation.
+inline void busy_us(uint32_t us) {
+    if (!us) return;
+    const uint64_t end = ClockCycles() + static_cast<uint64_t>(us) * cps() / 1000000ull;
+    while (ClockCycles() < end) {
+    }
+}
+
+// Single-writer seqlock: the monitor can never block the component.
+template <class T>
+struct SeqBox {
+    static_assert(std::is_trivially_copyable_v<T>);
+    std::atomic<uint32_t> seq;
+    T value;
+    void store(const T &v) {
+        uint32_t s = seq.load(std::memory_order_relaxed);
+        s += (s & 1u);
+        seq.store(s + 1, std::memory_order_relaxed);
+        std::atomic_thread_fence(std::memory_order_release);
+        std::memcpy(&value, &v, sizeof(T));
+        seq.store(s + 2, std::memory_order_release);
+    }
+    bool load(T &out) const {
+        for (int i = 0; i < 1000; ++i) {
+            uint32_t s1 = seq.load(std::memory_order_acquire);
+            if (s1 & 1u) continue;
+            std::memcpy(&out, &value, sizeof(T));
+            std::atomic_thread_fence(std::memory_order_acquire);
+            if (seq.load(std::memory_order_relaxed) == s1) return true;
+        }
+        return false;
+    }
+};
+
+enum State : uint32_t { kIdle = 0, kWorking, kSending, kReplying, kStarting };
+
+struct Stats {
+    int32_t pid, prio, policy;
+    uint32_t runmask;
+    uint32_t period_us, deadline_us, work_us;
+    uint64_t ticks, misses;
+    uint64_t msgs_out, msgs_in, pulses_out, pulses_in, send_errors;
+    float jit_us, jit_max_us, jit_win_us;  // timer release jitter: now, worst, worst in the last second
+    float resp_us, resp_max_us;            // release-to-completion time of a period
+    float lat_us, lat_max_us;              // MsgSend round trip
+    uint32_t state;                        // State
+    char peer[32];                         // whom we're sending to (kSending)
+    double value;                          // free for custom code (set_value)
+    char value_label[24];
+    uint64_t t_ms;
+};
+
+struct Event {
+    std::atomic<uint32_t> seq;  // index + 1 once complete
+    uint32_t level;             // 0 info, 1 warn, 2 alarm
+    uint64_t t_ms;
+    char text[96];
+};
+
+struct Shm {
+    uint32_t magic;
+    char name[32];
+    SeqBox<Stats> stats;
+    std::atomic<uint32_t> head;
+    Event ev[32];
+};
+
+class Component {
+public:
+    explicit Component(const char *name) {
+        std::snprintf(name_, sizeof name_, "%s", name);
+        std::setvbuf(stdout, nullptr, _IOLBF, 0);
+        char path[48];
+        std::snprintf(path, sizeof path, "/qcs_%s", name);
+        int fd = shm_open(path, O_RDWR | O_CREAT, 0644);
+        if (fd >= 0) {
+            if (ftruncate(fd, sizeof(Shm)) == 0) {
+                void *p = mmap(nullptr, sizeof(Shm), PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+                if (p != MAP_FAILED) shm_ = static_cast<Shm *>(p);
+            }
+            close(fd);
+        }
+        if (shm_) {
+            std::memset(static_cast<void *>(shm_), 0, sizeof(Shm));
+            shm_->magic = kMagic;
+            std::snprintf(shm_->name, sizeof shm_->name, "%s", name);
+        }
+        st_.pid = getpid();
+        st_.state = kStarting;
+        period_cyc_ = 0;
+    }
+
+    // Describe the configuration once it has been applied (shown in the dashboard).
+    void configured(int prio, int policy, uint32_t runmask, uint32_t period_us, uint32_t deadline_us,
+                    uint32_t work_us) {
+        st_.prio = prio;
+        st_.policy = policy;
+        st_.runmask = runmask;
+        st_.period_us = period_us;
+        st_.deadline_us = deadline_us ? deadline_us : period_us;
+        st_.work_us = work_us;
+        period_cyc_ = static_cast<double>(period_us) * static_cast<double>(cps()) / 1e6;
+        st_.state = kIdle;
+        publish();
+    }
+
+    // Call at the start and end of every timer period.
+    void tick_begin() {
+        const uint64_t now = ClockCycles();
+        release_ = now;
+        if (prev_ && period_cyc_ > 0) {
+            const double interval = static_cast<double>(now - prev_);
+            const double jit = std::fabs(interval - period_cyc_) * 1e6 / static_cast<double>(cps());
+            st_.jit_us = static_cast<float>(jit);
+            st_.jit_max_us = std::max(st_.jit_max_us, st_.jit_us);
+            win_ = std::max(win_, st_.jit_us);
+            late_us_ = std::max(0.0, (interval - period_cyc_) * 1e6 / static_cast<double>(cps()));
+        }
+        prev_ = now;
+        st_.state = kWorking;
+    }
+    void tick_end() {
+        const double exec = cycles_to_us(ClockCycles() - release_);
+        st_.resp_us = static_cast<float>(late_us_ + exec);
+        st_.resp_max_us = std::max(st_.resp_max_us, st_.resp_us);
+        if (st_.deadline_us && st_.resp_us > st_.deadline_us) st_.misses++;
+        st_.ticks++;
+        st_.state = kIdle;
+        const uint64_t ms = now_ms();
+        if (ms - win_start_ >= 1000) {
+            st_.jit_win_us = win_;
+            win_ = 0;
+            win_start_ = ms;
+        }
+        publish();
+    }
+
+    // Blocking request to another component's channel. Records the round-trip time.
+    int send(int coid, const char *peer, const void *data, size_t len, Reply *reply) {
+        Msg m{};
+        m.type = kMsgType;
+        m.len = static_cast<uint16_t>(len > sizeof m.payload ? sizeof m.payload : len);
+        m.seq = ++seq_;
+        if (data && m.len) std::memcpy(m.payload, data, m.len);
+        st_.state = kSending;
+        std::snprintf(st_.peer, sizeof st_.peer, "%s", peer);
+        publish();
+        const uint64_t t0 = ClockCycles();
+        m.sent_cycles = t0;
+        Reply r{};
+        int rc = MsgSend(coid, &m, sizeof(Msg) - sizeof m.payload + m.len, &r, sizeof r);
+        const double lat = cycles_to_us(ClockCycles() - t0);
+        st_.state = kWorking;
+        st_.peer[0] = 0;
+        if (rc == -1) {
+            st_.send_errors++;
+            return -1;
+        }
+        st_.msgs_out++;
+        st_.lat_us = static_cast<float>(lat);
+        st_.lat_max_us = std::max(st_.lat_max_us, st_.lat_us);
+        if (reply) *reply = r;
+        return 0;
+    }
+    void sent_pulse() { st_.pulses_out++; }
+    void got_message() { st_.msgs_in++; st_.state = kReplying; }
+    void replied() { st_.state = kIdle; publish(); }
+    void got_pulse() { st_.pulses_in++; publish(); }
+
+    void set_value(double v, const char *label = nullptr) {
+        st_.value = v;
+        if (label) std::snprintf(st_.value_label, sizeof st_.value_label, "%s", label);
+    }
+    double value() const { return st_.value; }
+
+    __attribute__((format(printf, 3, 4))) void log(uint32_t level, const char *fmt, ...) {
+        char text[96];
+        va_list ap;
+        va_start(ap, fmt);
+        std::vsnprintf(text, sizeof text, fmt, ap);
+        va_end(ap);
+        std::printf("[%s] %s\n", name_, text);
+        if (!shm_) return;
+        uint32_t idx = shm_->head.fetch_add(1, std::memory_order_relaxed);
+        Event &e = shm_->ev[idx % 32];
+        e.seq.store(0, std::memory_order_relaxed);
+        e.level = level;
+        e.t_ms = now_ms();
+        std::snprintf(e.text, sizeof e.text, "%s", text);
+        e.seq.store(idx + 1, std::memory_order_release);
+    }
+
+    void publish() {
+        st_.t_ms = now_ms();
+        if (shm_) shm_->stats.store(st_);
+    }
+    const char *name() const { return name_; }
+    uint64_t ticks() const { return st_.ticks; }
+
+private:
+    char name_[32]{};
+    Shm *shm_ = nullptr;
+    Stats st_{};
+    double period_cyc_ = 0;
+    uint64_t prev_ = 0, release_ = 0, win_start_ = 0;
+    double late_us_ = 0;
+    float win_ = 0;
+    uint32_t seq_ = 0;
+};
+
+// Connect to another component by name (name_open). Returns -1 until it exists.
+inline int open_peer(const char *name) { return name_open(name, 0); }
+
+}  // namespace qcs

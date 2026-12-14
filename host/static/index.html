@@ -1,0 +1,84 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>QNX Composer Studio</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header>
+  <h1>QNX <span>Composer</span> Studio</h1>
+  <select id="tpl" title="Load an example"><option value="">Examples…</option></select>
+  <button id="new" title="Start an empty system">New</button>
+  <button id="import" title="Open a model file">Open…</button>
+  <button id="export" title="Save the model as a file">Save…</button>
+  <input type="file" id="file" accept=".json" hidden>
+  <span style="width:8px"></span>
+  <button id="undo" title="Undo (Ctrl+Z)">↶ Undo</button>
+  <button id="redo" title="Redo (Ctrl+Shift+Z)">↷ Redo</button>
+  <button id="histbtn" title="History">History</button>
+  <span class="grow"></span>
+  <span id="checkpill" class="pill">checking…</span>
+  <button id="run" class="primary" title="Generate, build with q++, deploy to the QNX VM and run">▶ Run on QNX</button>
+  <button id="stop" class="danger">■ Stop</button>
+  <span id="runpill" class="pill">QNX: not running</span>
+</header>
+<div id="histmenu" class="menu" hidden><h2>History (click a step to go back to it)</h2><div class="history" id="history"></div></div>
+<main>
+  <!-- 1. Model -->
+  <section class="col">
+    <nav class="tabs" id="ltabs"><button data-t="form" class="on">Configure</button><button data-t="json">JSON (by hand)</button></nav>
+    <div class="pane" id="p-form"></div>
+    <div class="pane" id="p-json" hidden>
+      <div class="err" id="jsonerr"></div>
+      <textarea id="json" spellcheck="false"></textarea>
+    </div>
+  </section>
+  <!-- 2. Simulator + checks -->
+  <section class="col">
+    <nav class="tabs" id="mtabs"><button data-t="sim" class="on">Simulator</button><button data-t="checks">Checks <span id="ncheck"></span></button></nav>
+    <div class="pane" id="p-sim">
+      <div id="lesson"></div>
+      <div class="simbar">
+        <span>Window</span>
+        <select id="win"><option value="10">10 ms</option><option value="20">20 ms</option><option value="50" selected>50 ms</option><option value="100">100 ms</option><option value="200">200 ms</option></select>
+        <span class="stat" id="simstat"></span>
+      </div>
+      <canvas id="timeline"></canvas>
+      <div class="legend"><span><i style="background:#3fb950"></i>running</span><span><i style="background:#d29922"></i>ready, waiting for a CPU</span>
+        <span><i style="background:#f85149"></i>blocked in MsgSend</span><span><i style="background:#58a6ff55"></i>CPU load threads</span>
+        <span>▼ timer release</span><span style="margin-left:auto">updated on every change · no build needed</span></div>
+      <h2>Predicted by the simulator <span id="realhdr"></span></h2>
+      <table class="t" id="simtable"></table>
+      <h2>Top findings</h2>
+      <div class="findings" id="topfind"></div>
+    </div>
+    <div class="pane findings" id="p-checks" hidden></div>
+  </section>
+  <!-- 3. Generated code + QNX -->
+  <section class="col">
+    <nav class="tabs" id="rtabs"><button data-t="code" class="on">Generated code</button><button data-t="qnx">QNX (live)</button></nav>
+    <div class="pane" id="p-code">
+      <div class="filebar"><select id="files"></select><span class="badge" id="edited"></span>
+        <button class="small" id="revert" hidden>Revert to generated</button>
+        <span class="grow" style="flex:1"></span><button class="small" id="copy">Copy</button><button class="small" id="dl">Download</button></div>
+      <textarea id="code" spellcheck="false"></textarea>
+    </div>
+    <div class="pane" id="p-qnx" hidden>
+      <h2>Build and deploy</h2>
+      <div id="runlog">Press “Run on QNX” to generate, build with q++ and run this system on the QNX 8.0 VM.</div>
+      <h2>Measured on QNX</h2>
+      <table class="t" id="livetable"></table>
+      <h2>QNX thread state (pidin) <span id="thrage" style="text-transform:none;letter-spacing:0"></span></h2>
+      <table class="t" id="thr"></table>
+      <h2>Component log</h2>
+      <div id="events"></div>
+    </div>
+  </section>
+</main>
+<script src="/sim.js"></script>
+<script src="/app.js"></script>
+</body>
+</html>
