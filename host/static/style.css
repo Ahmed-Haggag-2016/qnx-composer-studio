@@ -135,3 +135,6 @@ button#tunelive:not(:disabled) { border-color: #d29922; color: #e3b341; }
 button#tunelive.pending:not(:disabled) { background: #3d2e00; }
 header #tpl { max-width: 200px; }
 header button { padding-left: 9px; padding-right: 9px; }
+.send.mx { grid-template-columns: 1fr 1.4fr 50px 22px; }
+.send:has([data-lock]) { grid-template-columns: 1fr 70px 50px 22px; }
+.send:has([data-lock]) .hint { align-self: center; margin: 0; }

@@ -5,7 +5,8 @@
 // decide timing: fixed-priority preemptive scheduling on several CPUs, runmasks,
 // FIFO vs round-robin (4 ms time slice), one thread per component that handles
 // its timer pulses and incoming messages, blocking MsgSend with or without
-// priority inheritance, pulses, and CPU-load threads.
+// priority inheritance, pulses, CPU-load threads, and mutexes shared between
+// components (PTHREAD_PRIO_INHERIT, PTHREAD_PRIO_PROTECT ceiling, or none).
 //
 // It's a model, not QNX: kernel overheads, caches and interrupts are ignored.
 // "Run on QNX" measures the real thing so you can compare.
@@ -30,7 +31,7 @@ const SIM = (() => {
       const mask = c.cpus && c.cpus.length ? c.cpus.reduce((m, x) => m | (1 << x), 0) & all : all;
       const t = {id: threads.length, comp: ci, name: c.name, kind: "main", base: c.priority, policy: c.policy,
                  mask: mask || all, jobs: [], job: null, state: "idle", seq: 0, slice: RR_SLICE, cpu: -1,
-                 blockedOn: null, prio: c.priority};
+                 blockedOn: null, prio: c.priority, held: []};
       byName[c.name] = t;
       threads.push(t);
       for (let i = 0; i < (c.load ? c.load.threads : 0); i++) {
@@ -40,7 +41,27 @@ const SIM = (() => {
       }
     });
 
-    const stats = comps.map(c => ({name: c.name, releases: 0, done: 0, misses: 0, respMax: 0, respSum: 0,
+    // Mutexes: owner, waiters (in arrival order; the highest priority gets it next).
+    const mutexes = {};
+    for (const m of model.mutexes || []) mutexes[m.name] = {name: m.name, protocol: m.protocol, ceiling: m.ceiling, owner: null, waiters: []};
+    function release(mx, now) {
+      const o = mx.owner;
+      if (o) o.held = o.held.filter(x => x !== mx);
+      mx.owner = null;
+      if (!mx.waiters.length) return;
+      let bi = 0;
+      for (let i = 1; i < mx.waiters.length; i++) if (mx.waiters[i].prio > mx.waiters[bi].prio) bi = i;
+      const w = mx.waiters.splice(bi, 1)[0];
+      mx.owner = w;
+      w.held.push(mx);
+      const bs = stats[w.comp];
+      bs.blockedMax = Math.max(bs.blockedMax, now + DT - w.blockStart);
+      bs.lockWaitMax = Math.max(bs.lockWaitMax, now + DT - w.blockStart);
+      w.blockedOn = null;
+      ready(w);
+    }
+
+    const stats = comps.map(c => ({name: c.name, lockWaitMax: 0, releases: 0, done: 0, misses: 0, respMax: 0, respSum: 0,
                                    lateMax: 0, blockedMax: 0, blocked: 0, run: 0, waitCpu: 0, overruns: 0}));
     const cpuBusy = new Array(ncpu).fill(0);
     // Timeline: per component lane and per CPU, run-length segments.
@@ -72,6 +93,11 @@ const SIM = (() => {
       if (t.kind === "load") return t.base;
       const c = comps[t.comp];
       let p = t.job ? t.job.runPrio : t.base;
+      // Mutexes it holds: inheritance raises it to its highest waiter, a ceiling to the ceiling.
+      for (const mx of t.held) {
+        if (mx.protocol === "ceiling") p = Math.max(p, mx.ceiling);
+        else if (mx.protocol === "inherit") for (const w of mx.waiters) p = Math.max(p, w.prio);
+      }
       // Priority inheritance: a busy server also runs at the priority of the
       // highest client waiting on it.
       if (c.server.enabled && c.server.priority_inheritance) {
@@ -104,6 +130,19 @@ const SIM = (() => {
       while (j.steps.length) {
         const s = j.steps.shift();
         if (s.work) { j.left = s.work; return; }
+        if (s.lock) {
+          const mx = mutexes[s.lock];
+          if (!mx) continue;
+          j.steps.unshift({unlock: s.lock});
+          j.left = s.hold;
+          if (!mx.owner) { mx.owner = t; t.held.push(mx); return; }
+          mx.waiters.push(t);
+          t.state = "blocked";
+          t.blockedOn = "mutex " + mx.name;
+          t.blockStart = now;
+          return;
+        }
+        if (s.unlock) { if (mutexes[s.unlock]) release(mutexes[s.unlock], now); continue; }
         if (s.pulse) {
           const tgt = byName[s.pulse];
           if (tgt) deliver(tgt, {type: "pulse", prio: t.prio, runPrio: t.prio, left: PULSE_US, steps: []}, now);
@@ -167,6 +206,7 @@ const SIM = (() => {
         while (now >= nextRelease[ci]) {
           const t = byName[c.name];
           const steps = [{work: c.timer.work_us}];
+          for (const l of c.locks || []) steps.push({lock: l.mutex, hold: l.hold_us});
           for (const s of c.sends) {
             const n = stats[ci].releases;
             if (n % Math.max(1, s.every) === 0) steps.push(s.kind === "pulse" ? {pulse: s.to} : {send: s.to});

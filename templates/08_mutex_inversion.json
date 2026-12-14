@@ -1,0 +1,19 @@
+{
+  "title": "8 · Mutex priority inversion",
+  "summary": "Two components share a mutex; a CPU hog in between priority-wise.",
+  "lesson": "'control' (priority 50) and 'logger' (priority 5) share the mutex 'bus'. Its protocol is NONE (PTHREAD_PRIO_NONE), so while logger holds it, the 'hog' load at priority 15 runs instead of logger, and control waits far past its deadline. Set the protocol of 'bus' to inherit (QNX's default) or ceiling 50 and watch control's wait shrink to logger's 2 ms hold time.",
+  "model": {
+    "system": {"name": "mutexdemo", "cpus": 2},
+    "mutexes": [{"name": "bus", "protocol": "none", "ceiling": 50}],
+    "components": [
+      {"name": "control", "label": "Control loop", "priority": 50, "policy": "FIFO", "cpus": [0],
+       "timer": {"period_us": 10000, "work_us": 200, "deadline_us": 5000},
+       "locks": [{"mutex": "bus", "hold_us": 300}]},
+      {"name": "logger", "label": "Logger", "priority": 5, "policy": "FIFO", "cpus": [0],
+       "timer": {"period_us": 13000, "work_us": 100},
+       "locks": [{"mutex": "bus", "hold_us": 2000}]},
+      {"name": "hog", "label": "Media decoder", "priority": 15, "policy": "RR", "cpus": [0],
+       "load": {"threads": 1, "priority": 15, "duty_pct": 60}}
+    ]
+  }
+}

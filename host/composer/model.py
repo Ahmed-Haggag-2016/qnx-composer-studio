@@ -22,9 +22,11 @@ validator reports problems instead.
       "resmgr": {"path": "", "priority": 0},                         # "" = none
       "sends":  [{"to": "steering", "kind": "send", "every": 1, "payload": ""}],
       "load":   {"threads": 0, "priority": 10, "duty_pct": 100},
+      "locks":  [{"mutex": "bus", "hold_us": 200}],                 # every period, after the work
       "code":   {"includes": "", "globals": "", "init": "", "tick": "", "message": "",
                  "pulse": "", "write": ""}
   }],
+  "mutexes": [{"name": "bus", "protocol": "inherit", "ceiling": 0}],   # inherit | ceiling | none
   "overrides": {"brake.cpp": "<file text edited by hand>"}
 }
 """
@@ -48,10 +50,14 @@ DEFAULT_COMPONENT = {
     "server": {"enabled": False, "reply_work_us": 0, "priority_inheritance": True},
     "resmgr": {"path": "", "priority": 0},
     "sends": [],
+    "locks": [],
     "load": {"threads": 0, "priority": 10, "duty_pct": 100},
     "code": {k: "" for k in CODE_HOOKS},
 }
 DEFAULT_SEND = {"to": "", "kind": "send", "every": 1, "payload": ""}
+DEFAULT_LOCK = {"mutex": "", "hold_us": 100}
+DEFAULT_MUTEX = {"name": "", "protocol": "inherit", "ceiling": 0}
+PROTOCOLS = ("inherit", "ceiling", "none")
 DEFAULT_SYSTEM = {"name": "system", "description": "", "cpus": 2, "image": "develop"}
 
 
@@ -86,7 +92,15 @@ def safe_name(s):
 
 def normalize(model):
     m = model if isinstance(model, dict) else {}
-    out = {"system": _merge(DEFAULT_SYSTEM, m.get("system")), "components": [], "overrides": {}}
+    out = {"system": _merge(DEFAULT_SYSTEM, m.get("system")), "components": [], "mutexes": [], "overrides": {}}
+    for x in m.get("mutexes") or []:
+        if not isinstance(x, dict):
+            continue
+        mx = _merge(DEFAULT_MUTEX, x)
+        mx["name"] = safe_name(mx["name"] or f"m{len(out['mutexes'])}")
+        mx["protocol"] = mx["protocol"] if mx["protocol"] in PROTOCOLS else "inherit"
+        mx["ceiling"] = _int(mx["ceiling"], 0, 0, 255)
+        out["mutexes"].append(mx)
     out["system"]["cpus"] = _int(out["system"]["cpus"], 2, 1, 32)
     out["system"]["name"] = safe_name(out["system"]["name"])
     for i, c in enumerate(m.get("components") or []):
@@ -113,6 +127,10 @@ def normalize(model):
             s["kind"] = "pulse" if s["kind"] == "pulse" else "send"
             s["to"] = str(s["to"])
             s["payload"] = str(s["payload"])[:200]
+        n["locks"] = [_merge(DEFAULT_LOCK, x) for x in (n["locks"] or []) if isinstance(x, dict)][:4]
+        for x in n["locks"]:
+            x["mutex"] = str(x["mutex"])
+            x["hold_us"] = _int(x["hold_us"], 0, 0)
         n["abilities"] = [str(a) for a in (n["abilities"] or [])]
         n["code"] = {k: str(n["code"].get(k, "") or "") for k in CODE_HOOKS}
         out["components"].append(n)

@@ -221,6 +221,14 @@ function renderForm() {
   let h = `<h2>System</h2>
     <div class="row"><label>name</label><input type="text" data-sys="name" value="${esc(s.name || "")}"><span class="hint">applied when you leave the field</span></div>
     <div class="row"><label>CPUs</label><input type="number" data-sys="cpus" min="1" max="8" value="${s.cpus || 2}"><span class="hint">the QEMU VM has 2</span></div>
+    <h2>Mutexes <span class="hint" style="text-transform:none;letter-spacing:0">shared pthread_mutex_t · applied on change</span></h2>
+    ${(model.mutexes || []).map((mx, i) => `<div class="send mx">
+      <input type="text" data-mx="${i}" data-k="name" value="${esc(mx.name)}" title="name">
+      <select data-mx="${i}" data-k="protocol" title="pthread_mutexattr_setprotocol">${[["inherit", "PRIO_INHERIT"], ["ceiling", "PRIO_PROTECT (ceiling)"], ["none", "PRIO_NONE"]].map(([v, t]) =>
+        `<option value="${v}"${mx.protocol === v ? " selected" : ""}>${t}</option>`).join("")}</select>
+      <input type="number" min="1" max="254" data-mx="${i}" data-k="ceiling" value="${mx.ceiling || 0}" title="priority ceiling (PRIO_PROTECT only)"${mx.protocol === "ceiling" ? "" : " disabled"}>
+      <button class="small" data-delmx="${i}" title="remove">×</button></div>`).join("")}
+    <div class="row"><button class="small" id="addmx">+ Add mutex</button></div>
     <h2>Components</h2><div class="comp-list" id="complist"></div>
     <div class="row"><button class="small" id="addc">+ New component</button><button class="small" id="dupc">Duplicate</button>
       <button class="small" id="upc">↑</button><button class="small" id="downc">↓</button><button class="small danger" id="delc">Delete</button></div>`;
@@ -259,6 +267,13 @@ function renderForm() {
         <input type="number" min="1" data-send="${i}" data-k="every" value="${sd.every || 1}" title="every N periods">
         <button class="small" data-delsend="${i}" title="remove">×</button></div>`).join("")}
       <button class="small" id="addsend"${others.length ? "" : " disabled"}>+ Add send</button>
+    </fieldset>
+    <fieldset><legend>mutex locks (every period, after the work)</legend>
+      ${(c.locks || []).map((l, i) => `<div class="send">
+        <select data-lock="${i}" data-k="mutex">${(model.mutexes || []).map(mx => `<option value="${esc(mx.name)}"${mx.name === l.mutex ? " selected" : ""}>${esc(mx.name)}</option>`).join("")}${(model.mutexes || []).some(mx => mx.name === l.mutex) ? "" : `<option selected>${esc(l.mutex)}</option>`}</select>
+        <input type="number" min="0" step="50" data-lock="${i}" data-k="hold_us" value="${l.hold_us ?? 100}" title="hold time (µs)"><span class="hint">µs held</span>
+        <button class="small" data-dellock="${i}" title="remove">×</button></div>`).join("")}
+      <button class="small" id="addlock"${(model.mutexes || []).length ? "" : " disabled title=\"add a mutex under System first\""}>+ Add lock</button>
     </fieldset>
     <fieldset><legend>resource manager (resmgr_attach)</legend>
       ${field("path", "resmgr.path", "text", {hint: "e.g. /dev/body · empty = none"})}
@@ -321,8 +336,50 @@ function bindForm() {
     commit(`system ${k} → ${inp.value}`);
     if (k === "cpus") renderForm();
   });
+  p.querySelectorAll("[data-mx]").forEach(inp => inp.onchange = () => {
+    const mx = model.mutexes[+inp.dataset.mx], k = inp.dataset.k, old = mx.name;
+    mx[k] = k === "ceiling" ? Math.max(0, +inp.value || 0) : k === "name" ? slug(inp.value) || old : inp.value;
+    if (k === "protocol" && mx.protocol === "ceiling" && !mx.ceiling)
+      mx.ceiling = Math.max(1, ...model.components.filter(c => (c.locks || []).some(l => l.mutex === mx.name)).map(c => c.priority));
+    if (k === "name" && mx.name !== old)
+      for (const o of model.components.concat(draft ? [draft.comp] : [])) for (const l of o.locks || []) if (l.mutex === old) l.mutex = mx.name;
+    commit(`mutex ${mx.name}: ${k} → ${mx[k]}`);
+    renderForm();
+  });
+  p.querySelectorAll("[data-delmx]").forEach(b => b.onclick = () => {
+    const mx = model.mutexes.splice(+b.dataset.delmx, 1)[0];
+    for (const o of model.components.concat(draft ? [draft.comp] : [])) o.locks = (o.locks || []).filter(l => l.mutex !== mx.name);
+    commit(`delete mutex ${mx.name}`);
+    renderForm();
+  });
+  $("addmx").onclick = () => {
+    const ms = (model.mutexes = model.mutexes || []);
+    let n = "m" + (ms.length + 1);
+    while (ms.some(x => x.name === n)) n += "_";
+    ms.push({name: n, protocol: "inherit", ceiling: 0});
+    commit(`add mutex ${n}`);
+    renderForm();
+  };
   if (!draft) { bindListButtons(); return; }
   bindDraftBar();
+  p.querySelectorAll("[data-lock]").forEach(inp => {
+    const ev = inp.tagName === "SELECT" ? "onchange" : "oninput";
+    inp[ev] = () => {
+      const l = c().locks[+inp.dataset.lock], k = inp.dataset.k;
+      l[k] = k === "hold_us" ? Math.max(0, +inp.value || 0) : inp.value;
+      draftDirty();
+    };
+  });
+  p.querySelectorAll("[data-dellock]").forEach(b => b.onclick = () => {
+    c().locks.splice(+b.dataset.dellock, 1);
+    draft.dirty = true;
+    renderForm();
+  });
+  if ($("addlock")) $("addlock").onclick = () => {
+    (c().locks = c().locks || []).push({mutex: model.mutexes[0].name, hold_us: 100});
+    draft.dirty = true;
+    renderForm();
+  };
   if ($("dsave2")) $("dsave2").onclick = saveDraft;
   const lab = $("f_label"), code = $("f_name");
   lab.oninput = () => {

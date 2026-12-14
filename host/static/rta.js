@@ -18,6 +18,10 @@
 // at most the interfering work divided by m: a standard sufficient bound for global
 // fixed-priority scheduling, classic response-time analysis on one CPU. If the bound
 // meets the deadline, the deadline is proven; if not, nothing is proven either way.
+// Mutexes: a lock may find the mutex held by a lower-priority user, who finishes its
+// critical section at our priority (inherit), the ceiling (ceiling) or its own (none)
+// on its CPUs; higher-priority users may take it first each time they are released.
+// Holding a ceiling mutex counts as work at the ceiling priority for everyone else.
 // It assumes each period finishes before the next release, so a bound longer than the
 // period is reported as "no bound".
 //
@@ -40,6 +44,9 @@ const RTA = (() => {
     const q = x => Math.ceil((x || 0) / DT) * DT;         // rounded up to a step
     const serveCost = sv => q((sv.server.reply_work_us || 0) + SEND_US) + DT;
     const isServer = sv => sv && sv.server && sv.server.enabled;
+    const mxBy = Object.fromEntries((model.mutexes || []).map(m => [m.name, m]));
+    const holds = c => (c.locks || []).filter(l => mxBy[l.mutex]).reduce((a, l) => a + q(l.hold_us) + DT, 0);
+    const ownC = c => q((c.timer || {}).work_us) + DT + holds(c);
 
     // Everything that competes for CPUs: periodic components (with their server-side
     // work charged to the client) and load threads (busy duty% of each 10 ms).
@@ -47,7 +54,15 @@ const RTA = (() => {
     for (const c of comps) {
       if (c.policy === "OTHER") continue;
       const t = c.timer || {};
-      if (t.period_us) jobs.push({name: c.name, prio: c.priority, mask: mask(c), T: t.period_us, C: q(t.work_us) + DT, kind: "task"});
+      if (t.period_us) {
+        jobs.push({name: c.name, prio: c.priority, mask: mask(c), T: t.period_us, C: ownC(c), kind: "task"});
+        // Holding a ceiling mutex runs at the ceiling: higher-priority work for whoever is below it.
+        for (const l of c.locks || []) {
+          const mx = mxBy[l.mutex];
+          if (mx && mx.protocol === "ceiling" && mx.ceiling > c.priority)
+            jobs.push({name: `${c.name} holding ${mx.name}`, prio: mx.ceiling, mask: mask(c), T: t.period_us, C: q(l.hold_us) + DT, kind: "ceiling", lockOf: c.name});
+        }
+      }
       for (let k = 0; k < ((c.load && c.load.threads) || 0); k++)
         jobs.push({name: c.name + "·load", prio: c.load.priority, mask: mask(c), T: 10000, C: q(c.load.duty_pct * 100) + DT, kind: "load"});
     }
@@ -100,7 +115,7 @@ const RTA = (() => {
         let r = C0 + B0;
         for (let it = 0; it < 2000 && r <= limit; it++) {
           let I = 0;
-          for (const j of hp) I += Math.ceil((r + j.T) / j.T) * j.C;  // with carry-in
+          for (const j of hp) I += Math.ceil((r + j.T - j.C) / j.T) * j.C;  // with carry-in (jitter up to T - C)
           const next = C0 + B0 + Math.floor(I / bits(msk));
           if (next === r) return {r, hp: hp.length};
           r = next;
@@ -110,15 +125,59 @@ const RTA = (() => {
         return {r: Infinity, hp: hp.length, top: top && `${top.name} (priority ${top.prio}, ${Math.round(100 * top.C / top.T)}% CPU)`};
       };
       // Our own jobs never compete with us: our tick and the requests served for us.
-      const mine = j => j.name === c.name || j.client === c.name;
+      // A client is blocked while its request is served: its other work can't interfere.
+      const sameClient = (x, j) => j.client && (x.name === j.client || x.client === j.client || x.lockOf === j.client);
+      const mine = j => j.name === c.name || j.client === c.name || j.lockOf === c.name;
 
       // Own work. Our thread may be busy with a pulse or a request for someone else
       // when the tick is released; that job runs to completion first.
       let B = 0;
-      for (const j of jobs) if (j.owner === c.name && j.client !== c.name) B = Math.max(B, j.C);
-      const own = solve(q(t.work_us) + DT, B, c.priority, mi, mine);
-      let R = own.r, C = q(t.work_us) + DT, hpN = own.hp;
+      // That job runs at its own (lower) priority, so others can preempt it meanwhile.
+      for (const j of jobs) if (j.owner === c.name && j.client !== c.name && j.prio < c.priority)
+        B = Math.max(B, solve(j.C, 0, j.prio, mi, x => mine(x) || x === j || sameClient(x, j)).r);
+      const own = solve(ownC(c), B, c.priority, mi, mine);
+      // A period that isn't a whole number of 10 µs steps is released up to one step early.
+      let R = own.r + (t.period_us % DT ? DT : 0), C = ownC(c), hpN = own.hp;
       let reason = isFinite(R) ? "" : `its CPUs are overloaded by work at its priority or above, e.g. ${own.top}`;
+
+      // Each mutex we lock: we may find it held by a lower (or equal) priority user, who
+      // finishes its critical section at our priority (inherit), at the ceiling (ceiling),
+      // or at its own priority (none), on its own CPUs. Higher-priority users can also take
+      // it first, as often as they are released while we wait.
+      for (const l of c.locks || []) {
+        const mx = mxBy[l.mutex];
+        if (reason || !mx) continue;
+        let low = 0, lowWho = null;
+        const high = [];
+        for (const u of comps) {
+          if (u === c || !(u.timer || {}).period_us) continue;
+          for (const ul of u.locks || []) {
+            if (ul.mutex !== mx.name) continue;
+            const h = q(ul.hold_us) + DT;
+            if (u.priority > c.priority) { high.push({T: u.timer.period_us, C: h}); continue; }
+            const p = mx.protocol === "inherit" ? c.priority : mx.protocol === "ceiling" ? Math.max(u.priority, mx.ceiling) : u.priority;
+            const r = solve(h, 0, p, mask(u), j => mine(j) || j.name === u.name || j.lockOf === u.name);
+            if (!isFinite(r.r)) {
+              reason = mx.protocol === "none"
+                ? `mutex priority inversion: ${u.name} holds '${mx.name}' at its own priority ${u.priority} (no protocol), and ${r.top} can run instead`
+                : `'${mx.name}' may never be released: ${u.name}'s CPUs are overloaded at priority ${p}, e.g. by ${r.top}`;
+              break;
+            }
+            if (r.r > low) { low = r.r; lowWho = u.name; }
+          }
+          if (reason) break;
+        }
+        if (reason) break;
+        let w = low;
+        for (let it = 0; it < 1000 && w <= limit; it++) {
+          let next = low;
+          for (const h of high) next += Math.ceil((w + h.T - h.C) / h.T) * h.C;
+          if (next === w) break;
+          w = next;
+        }
+        if (w > limit) { reason = `'${mx.name}' is held too often by higher-priority users`; break; }
+        B += w; R += w;
+      }
 
       // Each request we wait for runs on the server's CPUs, at our priority (inheritance)
       // or the server's own (no inheritance), after whatever the server is busy with.
@@ -126,8 +185,11 @@ const RTA = (() => {
         const sv = by[s.to];
         if (reason || !sv || s.kind === "pulse" || !isServer(sv)) continue;
         const pi = sv.server.priority_inheritance, p = pi ? c.priority : sv.priority;
-        let busy = sv.timer && sv.timer.period_us ? q(sv.timer.work_us) + DT : 0;
-        for (const j of jobs) if (j.owner === sv.name && j.client !== c.name && j.prio < p) busy = Math.max(busy, j.C);
+        // ...each finishing at its own priority, preemptible by others meanwhile.
+        const skipSv = x => mine(x) || x.name === sv.name || x.lockOf === sv.name;
+        let busy = sv.timer && sv.timer.period_us ? solve(ownC(sv), 0, sv.priority, mask(sv), skipSv).r : 0;
+        for (const j of jobs) if (j.owner === sv.name && j.client !== c.name && j.prio < p)
+          busy = Math.max(busy, solve(j.C, 0, j.prio, mask(sv), x => skipSv(x) || x === j || sameClient(x, j)).r);
         const req = solve(serveCost(sv) + DT, busy, p, mask(sv), mine);
         C += serveCost(sv) + DT; B += busy; hpN += req.hp;
         if (!isFinite(req.r)) {

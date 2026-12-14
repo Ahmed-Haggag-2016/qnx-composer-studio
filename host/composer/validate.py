@@ -57,12 +57,13 @@ def validate(model):
                 out.append(_f("warning", n, "period", f"Period {t['period_us']} µs is very short.",
                               "Timer resolution and scheduling overhead make periods below about 100 µs unreliable "
                               "in a VM."))
-            if t["work_us"] >= t["period_us"]:
-                out.append(_f("error", n, "overload", f"Work per period ({t['work_us']} µs) is not less than the "
+            work = t["work_us"] + sum(x["hold_us"] for x in c.get("locks", []))
+            if work >= t["period_us"]:
+                out.append(_f("error", n, "overload", f"Work per period ({work} µs, with mutex hold times) is not less than the "
                               f"period ({t['period_us']} µs).", "The component can never finish one period before "
                               "the next one starts, so every period is late."))
             dl = t["deadline_us"] or t["period_us"]
-            if t["work_us"] > dl:
+            if work > dl:
                 out.append(_f("error", n, "deadline", "Work per period is longer than the deadline.",
                               "The deadline can't be met even with the CPU to itself."))
             if p <= NONROOT_MAX_PRIO and t["deadline_us"]:
@@ -142,6 +143,54 @@ def validate(model):
                                   f"{tgt['server']['reply_work_us']} µs, longer than this period.",
                                   "Each period waits for the reply, so the period can't be kept."))
 
+    # Mutexes (pthread_mutex_t shared between processes).
+    mx_by = {}
+    for mx in model.get("mutexes", []):
+        if mx["name"] in mx_by:
+            out.append(_f("error", "", "mutex-dup", f"Two mutexes are called '{mx['name']}'.",
+                          "Each mutex is a shared-memory object /dev/shmem/qcsmx_<name>: names must be unique."))
+        mx_by[mx["name"]] = mx
+    users = {}
+    for c in comps:
+        if c.get("locks") and not c["timer"]["period_us"]:
+            out.append(_f("warning", c["name"], "lock-no-timer", "This component locks a mutex but has no timer.",
+                          "Locks are taken once per timer period, so without a timer they never run."))
+        for x in c.get("locks", []):
+            if x["mutex"] not in mx_by:
+                out.append(_f("error", c["name"], "mutex-unknown", f"Locks '{x['mutex']}', which isn't a mutex in "
+                              "this system.", "Add it under Mutexes, or pick an existing one."))
+                continue
+            users.setdefault(x["mutex"], []).append((c, x))
+    for name, us in users.items():
+        mx = mx_by[name]
+        top = max(c["priority"] for c, _ in us)
+        if mx["protocol"] == "ceiling" and mx["ceiling"] < top:
+            out.append(_f("error", "", "ceiling", f"Mutex '{name}' has priority ceiling {mx['ceiling']}, below its "
+                          f"highest user ({top}).", "With PTHREAD_PRIO_PROTECT, pthread_mutex_lock() fails with "
+                          "EINVAL for a thread whose priority is above the ceiling. Set the ceiling to at least "
+                          f"{top}."))
+        if mx["protocol"] == "none" and len(us) > 1:
+            lo = min(us, key=lambda u: u[0]["priority"])[0]
+            hi = max(us, key=lambda u: u[0]["priority"])[0]
+            mid = [c for c in comps if lo["priority"] < max(c["priority"], c["load"]["priority"] if c["load"]["threads"]
+                                                             else 0) < hi["priority"] and c not in (lo, hi)]
+            if hi["priority"] > lo["priority"]:
+                out.append(_f("warning", hi["name"], "mutex-inversion",
+                              f"Mutex '{name}' has no priority protocol, and '{lo['name']}' (priority "
+                              f"{lo['priority']}) also locks it" + (f"; '{mid[0]['name']}' runs in between." if mid else "."),
+                              "With PTHREAD_PRIO_NONE the owner keeps its own priority, so anything between the two "
+                              "priorities can run instead of it while the higher one waits: unbounded priority "
+                              "inversion. QNX's default, PTHREAD_PRIO_INHERIT, avoids this."))
+        for c, x in us:
+            if c["timer"]["period_us"]:
+                others = [u for u in us if u[0] is not c and u[0]["priority"] < c["priority"]]
+                worst = max((u[1]["hold_us"] for u in others), default=0)
+                dl = c["timer"]["deadline_us"] or c["timer"]["period_us"]
+                if worst and worst > dl:
+                    out.append(_f("warning", c["name"], "long-hold", f"'{name}' can be held for {worst} µs by a lower "
+                                  f"priority component, longer than this deadline ({dl} µs).",
+                                  "Even with inheritance, a higher-priority thread waits until the owner unlocks."))
+
     # Deadlocks: a cycle of blocking sends.
     graph = {c["name"]: [s["to"] for s in c["sends"] if s["kind"] == "send" and s["to"] in by_name] for c in comps}
     state = {}
@@ -171,7 +220,8 @@ def validate(model):
                               f"{b['timer']['period_us']} µs) but lower priority ({a['priority']} vs {b['priority']}).",
                               "Rate-monotonic scheduling gives shorter periods higher priorities. It's the optimal "
                               "fixed-priority order for periodic tasks."))
-    util = sum(c["timer"]["work_us"] / c["timer"]["period_us"] for c in timed if c["timer"]["period_us"])
+    util = sum((c["timer"]["work_us"] + sum(x["hold_us"] for x in c.get("locks", []))) / c["timer"]["period_us"]
+               for c in timed if c["timer"]["period_us"])
     load = sum(c["load"]["threads"] * c["load"]["duty_pct"] / 100 for c in comps)
     if timed:
         bound = _rm_bound(len(timed)) * cpus

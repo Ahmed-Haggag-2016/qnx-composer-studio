@@ -22,6 +22,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <fcntl.h>
+#include <pthread.h>
 #include <sys/mman.h>
 #include <sys/dispatch.h>
 #include <sys/neutrino.h>
@@ -94,7 +95,7 @@ struct SeqBox {
     }
 };
 
-enum State : uint32_t { kIdle = 0, kWorking, kSending, kReplying, kStarting };
+enum State : uint32_t { kIdle = 0, kWorking, kSending, kReplying, kStarting, kLocking };
 
 inline constexpr int kMaxPeers = 6;
 struct PeerStat {      // traffic to one other component
@@ -103,6 +104,14 @@ struct PeerStat {      // traffic to one other component
     uint32_t errors;
     uint64_t count;
     float lat_us, lat_max_us;  // MsgSend round trip
+};
+
+inline constexpr int kMaxLocks = 4;
+struct LockStat {      // one mutex this component locks
+    char name[24];
+    uint64_t count, contended;  // locks, and how many found it taken
+    float wait_us, wait_max_us; // time in pthread_mutex_lock()
+    float hold_us, hold_max_us; // time between lock and unlock
 };
 
 struct Stats {
@@ -125,6 +134,7 @@ struct Stats {
     uint32_t load_duty_pct;
     uint32_t tune_gen;                     // last live-tuning generation applied (0 = none)
     char tune_err[64];                     // what QNX refused in that tuning, if anything
+    LockStat locks[kMaxLocks];
 };
 
 // Live settings, written by qcs_monitor ("tune" command), read by the component
@@ -240,6 +250,7 @@ public:
         // Fresh worst cases, so the dashboard shows the effect of the new settings.
         st_.resp_max_us = st_.jit_max_us = st_.lat_max_us = 0;
         for (PeerStat &p : st_.peers) p.lat_max_us = 0;
+        for (LockStat &l : st_.locks) l.wait_max_us = l.hold_max_us = 0;
         publish();
         if (err && *err) log(1, "live tuning %u: %s", t.gen, err);
         else log(0, "live tuning %u: priority %d, every %u us, work %u us", t.gen, t.prio, st_.period_us, t.work_us);
@@ -347,6 +358,34 @@ public:
         st_.pulses_out++;
         if (PeerStat *ps = to ? peer_stat(to, 1) : nullptr) ps->count++;
     }
+    // Mutex timing: lock_begin() before pthread_mutex_lock(), locked() once it returns,
+    // unlocked() after pthread_mutex_unlock().
+    uint64_t lock_begin(int i, const char *mutex) {
+        if (i >= 0 && i < kMaxLocks && !st_.locks[i].name[0])
+            std::snprintf(st_.locks[i].name, sizeof st_.locks[i].name, "%s", mutex);
+        st_.state = kLocking;
+        std::snprintf(st_.peer, sizeof st_.peer, "%s", mutex);
+        publish();
+        return ClockCycles();
+    }
+    void locked(int i, uint64_t t0) {
+        lock_t_ = ClockCycles();
+        st_.state = kWorking;
+        st_.peer[0] = 0;
+        if (i < 0 || i >= kMaxLocks) return;
+        LockStat &l = st_.locks[i];
+        l.count++;
+        l.wait_us = static_cast<float>(cycles_to_us(lock_t_ - t0));
+        if (l.wait_us > 2.0f) l.contended++;  // it had to wait: someone else held it
+        l.wait_max_us = std::max(l.wait_max_us, l.wait_us);
+    }
+    void unlocked(int i) {
+        if (i < 0 || i >= kMaxLocks) return;
+        LockStat &l = st_.locks[i];
+        l.hold_us = static_cast<float>(cycles_to_us(ClockCycles() - lock_t_));
+        l.hold_max_us = std::max(l.hold_max_us, l.hold_us);
+    }
+
     void got_message() { st_.msgs_in++; st_.state = kReplying; }
     void replied() { st_.state = kIdle; publish(); }
     void got_pulse() { st_.pulses_in++; publish(); }
@@ -405,9 +444,66 @@ private:
     float win_ = 0;
     uint32_t seq_ = 0;
     uint32_t reply_us_ = 0;
+    uint64_t lock_t_ = 0;
     std::atomic<int> load_prio_{10};
     std::atomic<uint32_t> load_duty_{0}, load_mask_{0}, load_gen_{0};
 };
+
+// A pthread mutex in shared memory (/dev/shmem/<path>), usable by several processes.
+// The first process to get there creates the object (O_EXCL) and calls init(attr) to
+// set the protocol; the others wait until it is ready. start.sh removes old objects.
+struct SharedMutex {
+    std::atomic<uint32_t> ready;
+    pthread_mutex_t m;
+};
+template <class F>
+pthread_mutex_t *shared_mutex(const char *path, F init) {
+    bool created = true;
+    int fd = shm_open(path, O_RDWR | O_CREAT | O_EXCL, 0666);
+    if (fd == -1 && errno == EEXIST) {
+        created = false;
+        fd = shm_open(path, O_RDWR, 0);
+    }
+    if (fd == -1) return nullptr;
+    if (created) {
+        fchmod(fd, 0666);  // components run as different users
+        if (ftruncate(fd, sizeof(SharedMutex)) == -1) {
+            close(fd);
+            return nullptr;
+        }
+    }
+    void *p = MAP_FAILED;
+    for (int i = 0; i < 200 && p == MAP_FAILED; ++i) {  // the creator may not have sized it yet
+        struct stat st{};
+        if (fstat(fd, &st) == 0 && st.st_size >= static_cast<off_t>(sizeof(SharedMutex)))
+            p = mmap(nullptr, sizeof(SharedMutex), PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+        else
+            usleep(5000);
+    }
+    close(fd);
+    if (p == MAP_FAILED) return nullptr;
+    auto *sm = static_cast<SharedMutex *>(p);
+    if (created) {
+        pthread_mutexattr_t a;
+        pthread_mutexattr_init(&a);
+        pthread_mutexattr_setpshared(&a, PTHREAD_PROCESS_SHARED);
+        init(a);
+        const int e = pthread_mutex_init(&sm->m, &a);
+        pthread_mutexattr_destroy(&a);
+        if (e != 0) {
+            errno = e;
+            return nullptr;
+        }
+        sm->ready.store(1, std::memory_order_release);
+    } else {
+        for (int i = 0; i < 400 && !sm->ready.load(std::memory_order_acquire); ++i) usleep(5000);
+        if (!sm->ready.load(std::memory_order_acquire)) {
+            errno = ETIMEDOUT;
+            return nullptr;
+        }
+    }
+    return &sm->m;
+}
 
 // Connect to another component by name (name_open). Returns -1 until it exists.
 inline int open_peer(const char *name) { return name_open(name, 0); }

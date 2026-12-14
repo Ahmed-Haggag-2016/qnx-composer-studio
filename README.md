@@ -32,7 +32,8 @@ Teams today write these settings by hand, then build, flash and measure to find 
 | **Apply live** | While a system runs, **⚡ Apply live** (or **auto**, on every save) changes priority, policy, CPUs, period, work, deadline, work per request and CPU load in the running QNX processes, without a rebuild: `qcs_monitor` writes the settings into the component's shared memory and pulses its channel, and the component's generated `apply_tune()` calls `pthread_setschedparam`, `ThreadCtl(_NTO_TCTL_RUNMASK)` and re-creates its timer. Structural changes are listed as needing **Run on QNX**. Example: brake moved under the infotainment load went from 0 to about 80 misses/s and back, live. |
 | **Runtime (live)** | The running system, layer by layer, every 0.5 s straight from the QNX kernel: **hardware** (per-CPU load from procnto's idle threads, RAM), **OS** (processes, threads, uptime, clock), **threads** (each component's threads from `DCMD_PROC_TIDSTATUS`: priority, inherited priority, policy, state, CPU, CPU use, what a blocked thread waits on and for how long), **message passing** (a live graph: messages and pulses per second, worst round trip, red when a sender is blocked on its target), **application** (periods per second, worst response against the deadline, misses per second, values). |
 | **Undo** | Every change is a step: Undo/Redo (Ctrl+Z / Ctrl+Shift+Z) and a History list to jump back to any earlier state. |
-| **Learn** | Seven examples, each built around one QNX lesson: periodic task, client/server, priority inversion, CPU partitioning, rate-monotonic priorities, a vehicle ECU, and a deadlock. |
+| **Mutexes** | Mutexes shared between components (`pthread_mutex_t` in shared memory, `PTHREAD_PROCESS_SHARED`) with a protocol per mutex: `PTHREAD_PRIO_INHERIT` (QNX's default), `PTHREAD_PRIO_PROTECT` with a priority ceiling, or `PTHREAD_PRIO_NONE`. Each component locks them every period for a hold time. Simulated, analysed, checked (ceiling below a user's priority, unbounded inversion), generated, and measured on QNX: wait and hold time per lock. |
+| **Learn** | Eight examples, each built around one QNX lesson: periodic task, client/server, priority inversion, CPU partitioning, rate-monotonic priorities, a vehicle ECU, a deadlock, and mutex priority inversion. |
 
 ## Does the simulator match QNX?
 
@@ -48,6 +49,9 @@ Measured with `scripts/qnx_check.py` on QNX 8.0 in QEMU/KVM (2 vCPUs). The simul
 | 3 · Priority inversion, inheritance ON | 0.83 ms | 0.84 ms | 1.15 ms |
 | 4 · CPU partitioning, loop moved to the free CPU | 0.51 ms | 0.51 ms | 1.48 ms |
 | 5 · Rate-monotonic (wrong order), fast task | 6.64 ms, 200 misses/s | no bound (longer than its period) | 6.60 ms, 167 misses/s |
+| 8 · Mutex `bus`, PRIO_NONE, control loop | 7.41 ms, 15 misses/s (waits 6.91 ms for the mutex) | no bound | 7.33 ms, 3.4 misses/s (waited 6.83 ms) |
+| 8 · Mutex `bus`, PRIO_INHERIT | 1.62 ms, 0 misses | 2.53 ms | 2.07 ms, 0 misses (waited 1.56 ms) |
+| 8 · Mutex `bus`, PRIO_PROTECT, ceiling 50 | 1.62 ms, 0 misses | 6.55 ms | 1.50 ms, 0 misses (never waited: 0.01 ms) |
 
 **Known difference:** for round-robin sharing at equal priority (example 4 before the fix), both agree on the worst case (8.5 ms vs 9.5 ms), but the simulator predicts many more misses than QNX shows. Trust the QNX column there.
 
@@ -101,7 +105,7 @@ host/studio.py         Studio server (HTTP 8080): check, build, deploy, live dat
 host/composer/         model defaults, checks, code generator
 host/static/           the page: app.js (editor, undo, views), sim.js (simulator), rta.js (response-time analysis), style.css
 runtime/               target side: qcs_runtime.h (included by generated code), qcs_monitor.cpp
-templates/             the seven examples
+templates/             the eight examples
 scripts/               start.sh, build_image.sh, qnx_check.py, browser_check.py
 docs/                  codelab, technical reference, video script
 work/                  generated files per system (not committed)

@@ -16,6 +16,13 @@ from .model import ident, sec_type
 
 POLICY_C = {"FIFO": "SCHED_FIFO", "RR": "SCHED_RR", "OTHER": "SCHED_OTHER"}
 POLICY_N = {"FIFO": 1, "RR": 2, "OTHER": 3}
+PROTO_C = {"inherit": "PTHREAD_PRIO_INHERIT", "ceiling": "PTHREAD_PRIO_PROTECT", "none": "PTHREAD_PRIO_NONE"}
+PROTO_TEXT = {"inherit": "priority inheritance", "ceiling": "priority ceiling", "none": "no priority protocol"}
+PROTO_HELP = {
+    "inherit": "PTHREAD_PRIO_INHERIT: while a higher-priority thread waits, the owner runs at its priority.",
+    "ceiling": "PTHREAD_PRIO_PROTECT: the owner runs at the ceiling priority while it holds the mutex.",
+    "none": "PTHREAD_PRIO_NONE: the owner keeps its own priority (risk of priority inversion).",
+}
 
 
 def _mask(cpus):
@@ -57,6 +64,8 @@ def component_cpp(model, c):
     mask = _mask(c["cpus"])
     has_rm = bool(rm["path"])
     period, work = t["period_us"], t["work_us"]
+    mxs = {m["name"]: m for m in model.get("mutexes", [])}
+    locks = [x for x in c.get("locks", []) if x["mutex"] in mxs]
     lines = []
     w = lines.append
 
@@ -76,6 +85,8 @@ def component_cpp(model, c):
         w(f"//   {'MsgSend' if s['kind'] == 'send' else 'pulse'} to {s['to']} every {s['every']} period(s)")
     if ld["threads"]:
         w(f"//   CPU load: {ld['threads']} thread(s) at priority {ld['priority']}, {ld['duty_pct']}% busy")
+    for x in locks:
+        w(f"//   locks mutex {x['mutex']} for {x['hold_us']} us every period ({PROTO_TEXT[mxs[x['mutex']]['protocol']]})")
     w("//")
     w("// Change the model and regenerate, or edit this file in the Studio (it then builds your version).")
     if has_rm:
@@ -101,6 +112,33 @@ def component_cpp(model, c):
         T = ident(s["to"])
         w(f"static int peer_{T} = -1;  // connection to {s['to']} (name_open)")
     if c["sends"]:
+        w("")
+
+    # Mutexes
+    for i, x in enumerate(locks):
+        mx, M = mxs[x["mutex"]], ident(x["mutex"])
+        w(f"// ---- Mutex '{mx['name']}': a pthread_mutex_t in /dev/shmem/qcsmx_{mx['name']}, shared with the")
+        w(f"//      other components that lock it. {PROTO_HELP[mx['protocol']]}")
+        w(f"static pthread_mutex_t *mx_{M} = nullptr;")
+        w(f"static pthread_mutex_t *open_mx_{M}() {{")
+        w(f"    return qcs::shared_mutex(\"/qcsmx_{mx['name']}\", [](pthread_mutexattr_t &a) {{")
+        w(f"        pthread_mutexattr_setprotocol(&a, {PROTO_C[mx['protocol']]});")
+        if mx["protocol"] == "ceiling":
+            w(f"        pthread_mutexattr_setprioceiling(&a, {mx['ceiling']});")
+        w("    });")
+        w("}")
+        w(f"// Critical section: hold '{mx['name']}' for {x['hold_us']} us.")
+        w(f"static void lock_{M}() {{")
+        w(f"    const uint64_t t0 = comp.lock_begin({i}, \"{mx['name']}\");")
+        w(f"    if (int e = pthread_mutex_lock(mx_{M}); e != 0) {{")
+        w(f"        comp.log(2, \"pthread_mutex_lock({mx['name']}): %s\", strerror(e));")
+        w("        return;")
+        w("    }")
+        w(f"    comp.locked({i}, t0);")
+        w(f"    qcs::busy_us({x['hold_us']});  // work done while holding it")
+        w(f"    pthread_mutex_unlock(mx_{M});")
+        w(f"    comp.unlocked({i});")
+        w("}")
         w("")
 
     # Hooks
@@ -347,6 +385,13 @@ def component_cpp(model, c):
         w("    g_timer_coid = self;")
         w("")
         step += 1
+    for x in locks:
+        M = ident(x["mutex"])
+        w(f"    mx_{M} = open_mx_{M}();")
+        w(f"    if (!mx_{M}) {{")
+        w(f"        comp.log(2, \"mutex {x['mutex']}: %s\", strerror(errno));")
+        w("        return 1;")
+        w("    }")
     if srv["enabled"]:
         w(f"    comp.reply_config({srv['reply_work_us']});")
     w(f"    comp.configured({prio}, {POLICY_N.get(c['policy'], 2)}, 0x{mask:x}u, {period}, {t['deadline_us']}, {work});")
@@ -371,6 +416,8 @@ def component_cpp(model, c):
     w("            if (buf.pulse.code == qcs::kPulseTick) {")
     w("                comp.tick_begin();")
     w(f"                qcs::busy_us(comp.work_us());  // the period's work: {work} us (live-tunable)")
+    for x in locks:
+        w(f"                lock_{ident(x['mutex'])}();")
     w("                on_tick(tick);")
     for s in c["sends"]:
         T = ident(s["to"])
@@ -440,6 +487,8 @@ def start_sh(model):
     ]
     for c in comps:
         lines.append(f"rm -f /dev/shmem/qcs_{c['name']}")
+    for mx in model.get("mutexes", []):
+        lines.append(f"rm -f /dev/shmem/qcsmx_{mx['name']}  # mutex {mx['name']}: the first user recreates it")
     for c in comps:
         u = c["user"]
         who = "" if u == 0 else f"-u {u}:{u} "

@@ -80,6 +80,14 @@ JSON. Every field has a default (see [`host/composer/model.py`](../host/composer
 - **No bound** is reported for a cycle of blocking sends (deadlock), when the iteration diverges (overload, or priority inversion with an unbounded load in the way, naming the biggest competitor), and when the bound exceeds the period: releases would then pile up, which this method doesn't analyse.
 - Not covered: kernel overheads, interrupts, VM stalls and custom code (the configured `work_us` is used).
 
+## 4c. Mutexes
+
+- **Model:** `mutexes: [{name, protocol: inherit|ceiling|none, ceiling}]` at the top level; per component `locks: [{mutex, hold_us}]`, taken in order every period after the work and before the sends.
+- **Generated code:** `qcs::shared_mutex("/qcsmx_<name>", init)` creates `/dev/shmem/qcsmx_<name>` with `O_EXCL` (the first component to get there), `fchmod 0666` because components run as different users, initialises the `pthread_mutex_t` with `PTHREAD_PROCESS_SHARED` plus the protocol set in the generated lambda (`pthread_mutexattr_setprotocol`, and `pthread_mutexattr_setprioceiling` for ceiling), then marks it ready; the others wait for that. `start.sh` removes old objects first. `lock_<name>()` does `pthread_mutex_lock`, the hold work, `pthread_mutex_unlock`, and records wait and hold times (`LockStat`, in `get` as `locks`).
+- **Simulator:** a lock step takes the mutex or blocks (red in the timeline); unlocking hands it to the highest-priority waiter. Inheritance raises the owner to its highest waiter's priority, a ceiling raises it to the ceiling while it holds the mutex, none leaves it alone.
+- **Checks:** unknown mutex, duplicate names, ceiling below a user's priority (`pthread_mutex_lock` returns EINVAL under PRIO_PROTECT), PRIO_NONE with a thread between the users' priorities (unbounded inversion), a lower-priority hold longer than a user's deadline, locks without a timer. Hold times count as work for overload and utilisation.
+- **Analysis:** see 4b.
+
 ## 5. Target side
 
 **Generated components** include [`runtime/qcs_runtime.h`](../runtime/qcs_runtime.h). It publishes statistics to `/qcs_<name>` (`shm_open`, single-writer seqlock) and offers `comp.log()`, `comp.set_value()` and `qcs::busy_us()`.
@@ -133,7 +141,7 @@ How response times are measured: at each period, `timer_gettime()` gives the tim
 | `POST /api/tune` | `{model, auto}` | `{ok, applied:[{component, fields, ok, gen, reply}], rebuild:[{component, fields}]}`; also written to the run log |
 | `GET /api/live` | | monitor snapshot |
 | `GET /api/threads` | | `pidin -F "%a %b %p %J %l %i"` rows for the running components |
-| `GET /api/templates`, `/api/template?name=` | | examples |
+| `GET /api/templates`, `/api/template?name=` | | examples (eight) |
 
 The server only accepts names matching `[a-z][a-z0-9_]{0,23}` in shell commands. Custom code and hand-edited files are compiled and run as written, on your own VM.
 

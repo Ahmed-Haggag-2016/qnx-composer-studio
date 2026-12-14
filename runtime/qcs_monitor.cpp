@@ -206,6 +206,18 @@ std::string snapshot() {
                     p.kind ? "pulse" : "send", static_cast<unsigned long long>(p.count), p.errors, p.lat_us,
                     p.lat_max_us);
         }
+        s += "],\"locks\":[";
+        bool lf = true;
+        for (const qcs::LockStat &l : st.locks) {
+            if (!l.name[0]) continue;
+            s += lf ? "{\"mutex\":" : ",{\"mutex\":";
+            lf = false;
+            esc(s, l.name, sizeof l.name);
+            appendf(s, ",\"count\":%llu,\"contended\":%llu,\"wait_us\":%.1f,\"wait_max_us\":%.1f,\"hold_us\":%.1f,"
+                       "\"hold_max_us\":%.1f}",
+                    static_cast<unsigned long long>(l.count), static_cast<unsigned long long>(l.contended), l.wait_us,
+                    l.wait_max_us, l.hold_us, l.hold_max_us);
+        }
         s += "],\"threads\":[";
         bool tf = true;
         if (alive) {

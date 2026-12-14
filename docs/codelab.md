@@ -111,6 +111,21 @@ In `beta`'s **sends**, change **MsgSend** to **pulse**. A pulse never waits, so 
 
 ---
 
+## Step 5b: Mutexes and their protocols (5 min)
+
+Load **8 · Mutex priority inversion**. `control` (priority 50) and `logger` (priority 5) both lock the mutex `bus`, and a media decoder load at priority 15 shares CPU0. Under **Mutexes** at the top of Configure, `bus` uses **PRIO_NONE**: in the timeline, `control` sits red (blocked on the mutex) for almost 7 ms while the decoder runs instead of `logger`, and it misses its 5 ms deadline. The Checks tab explains why.
+
+Switch `bus` to **PRIO_INHERIT**. `logger` now runs at 50 while `control` waits, so the wait shrinks to `logger`'s 2 ms hold time and the misses stop. Then try **PRIO_PROTECT** with ceiling 50: `logger` runs at 50 as soon as it locks, so `control` never waits for the mutex at all, only for the CPU. Each time, `control.cpp` shows the call that changed:
+
+```cpp
+pthread_mutexattr_setpshared(&a, PTHREAD_PROCESS_SHARED);   // in qcs::shared_mutex()
+pthread_mutexattr_setprotocol(&a, PTHREAD_PRIO_INHERIT);
+```
+
+Run all three on QNX: we measured 7.33 ms worst response with 3.4 misses/s, then 2.07 ms, then 1.50 ms. The QNX tab and the Runtime view show each lock's worst wait and hold time.
+
+---
+
 ## Step 6: Add a component, write code by hand, and undo (6 min)
 
 Load **2 · Client and server**. Press **+ New component** and type `Body Control` as its name. The code name becomes `body_control`, and nothing else changes while you type. Give it priority 15 and a 20 ms period, press **Preview** to see it in the timeline, then **Add to system**.
