@@ -157,6 +157,137 @@ void esc(std::string &s, const char *t, size_t max) {
     s += '"';
 }
 
+// ---- kernel resources of one process -------------------------------------------
+std::map<pid_t, std::string> g_names;  // pid -> program name (cache)
+std::string proc_name(pid_t pid) {
+    if (pid == 1) return "procnto";
+    auto it = g_names.find(pid);
+    if (it != g_names.end()) return it->second;
+    char path[40], buf[256] = "";
+    std::snprintf(path, sizeof path, "/proc/%d/exefile", pid);
+    int fd = open(path, O_RDONLY);
+    if (fd >= 0) {
+        ssize_t n = read(fd, buf, sizeof buf - 1);
+        buf[n > 0 ? n : 0] = 0;
+        close(fd);
+    }
+    const char *b = std::strrchr(buf, '/');
+    std::string name = b ? b + 1 : buf[0] ? buf : std::to_string(pid);
+    if (g_names.size() > 512) g_names.clear();
+    g_names[pid] = name;
+    return name;
+}
+
+// "res":{...}: memory, CPU time, descriptor counts (DCMD_PROC_INFO), channels with their
+// queues (DCMD_PROC_CHANNELS), timers (DCMD_PROC_TIMERS), interrupts (DCMD_PROC_IRQS) and
+// where every connection goes (ConnectServerInfo).
+void resources_json(std::string &s, pid_t pid) {
+    char path[32];
+    std::snprintf(path, sizeof path, "/proc/%d/as", pid);
+    int fd = open(path, O_RDONLY);
+    if (fd < 0) {
+        s += ",\"res\":null";
+        return;
+    }
+    procfs_info info{};
+    devctl(fd, DCMD_PROC_INFO, &info, sizeof info, nullptr);
+    appendf(s, ",\"res\":{\"mem_private\":%llu,\"cpu_ms\":%.1f,\"fds\":%u,\"chancons\":%u,\"timers_n\":%u,"
+               "\"threads_n\":%u,\"uid\":%d,\"type_id\":%u",
+            static_cast<unsigned long long>(info.private_mem), static_cast<double>(info.utime + info.stime) / 1e6,
+            info.num_fdcons, info.num_chancons, info.num_timers, info.num_threads, info.uid, info.type_id);
+    {
+        procfs_channel ch[16]{};
+        int n = 0;
+        s += ",\"channels\":[";
+        if (devctl(fd, DCMD_PROC_CHANNELS, ch, sizeof ch, &n) == EOK) {
+            for (int i = 0; i < n && i < 16; ++i)
+                appendf(s, "%s{\"chid\":%u,\"flags\":%u,\"send\":%u,\"receive\":%u,\"reply\":%u,\"pulse\":%u}",
+                        i ? "," : "", ch[i].chid, ch[i].flags, ch[i].send_queue_depth, ch[i].receive_queue_depth,
+                        ch[i].reply_queue_depth, ch[i].pulse_queue_depth);
+        }
+        s += ']';
+    }
+    {
+        procfs_timer tm[16]{};
+        int n = 0;
+        const uint64_t now = now_ns();  // itime.nsec is the absolute expiry time
+        s += ",\"timers\":[";
+        if (devctl(fd, DCMD_PROC_TIMERS, tm, sizeof tm, &n) == EOK) {
+            for (int i = 0; i < n && i < 16; ++i) {
+                const auto &t = tm[i].info;
+                appendf(s, "%s{\"id\":%d,\"interval_us\":%.1f,\"next_us\":%.1f,\"overruns\":%u,\"clock\":%d,"
+                           "\"notify\":%d,\"prio\":%d,\"code\":%d}",
+                        i ? "," : "", static_cast<int>(tm[i].id), static_cast<double>(t.itime.interval_nsec) / 1e3,
+                        t.itime.nsec > now ? static_cast<double>(t.itime.nsec - now) / 1e3 : 0.0, t.overruns, static_cast<int>(t.clockid), t.notify,
+                        t.event.sigev_priority, t.event.sigev_code);
+            }
+        }
+        s += ']';
+    }
+    {
+        procfs_irq irq[8]{};
+        int n = 0;
+        appendf(s, ",\"irqs\":%d", devctl(fd, DCMD_PROC_IRQS, irq, sizeof irq, &n) == EOK ? n : 0);
+    }
+    close(fd);
+    // Connections: file descriptors first, then side channels (_NTO_SIDE_CHANNEL and up).
+    s += ",\"conns\":[";
+    bool first = true;
+    int shown = 0;
+    for (int base : {0, static_cast<int>(_NTO_SIDE_CHANNEL)}) {
+        for (int coid = base; shown < 48;) {
+            _server_info si{};
+            int c = ConnectServerInfo(pid, coid, &si);
+            if (c == -1 || (base == 0 && c >= static_cast<int>(_NTO_SIDE_CHANNEL))) break;
+            const bool side = c >= static_cast<int>(_NTO_SIDE_CHANNEL);
+            appendf(s, "%s{\"coid\":%d,\"side\":%s,\"pid\":%d,\"chid\":%d,\"to\":", first ? "" : ",",
+                    side ? c - static_cast<int>(_NTO_SIDE_CHANNEL) : c, side ? "true" : "false", si.pid, si.chid);
+            const std::string nm = si.pid == pid ? std::string("itself") : proc_name(si.pid);
+            esc(s, nm.c_str(), nm.size());
+            s += '}';
+            first = false;
+            ++shown;
+            coid = c + 1;
+        }
+    }
+    s += "]}";
+}
+
+// System-wide named objects: services registered with name_attach (/dev/name/local)
+// and shared-memory objects (/dev/shmem) with their sizes.
+void names_json(std::string &s) {
+    s += ",\"names\":[";
+    bool first = true;
+    if (DIR *d = opendir("/dev/name/local")) {
+        while (dirent *e = readdir(d)) {
+            if (e->d_name[0] == '.') continue;
+            if (!first) s += ',';
+            first = false;
+            esc(s, e->d_name, std::strlen(e->d_name));
+        }
+        closedir(d);
+    }
+    s += "],\"shm\":[";
+    first = true;
+    unsigned count = 0;
+    if (DIR *d = opendir("/dev/shmem")) {
+        while (dirent *e = readdir(d)) {
+            if (e->d_name[0] == '.') continue;
+            ++count;
+            if (std::strncmp(e->d_name, "qcs", 3) != 0) continue;
+            struct stat st{};
+            std::string p = std::string("/dev/shmem/") + e->d_name;
+            if (stat(p.c_str(), &st) != 0) continue;
+            s += first ? "{\"name\":" : ",{\"name\":";
+            first = false;
+            esc(s, e->d_name, std::strlen(e->d_name));
+            appendf(s, ",\"size\":%lld}", static_cast<long long>(st.st_size));
+        }
+        closedir(d);
+    }
+    appendf(s, "],\"shm_total\":%u", count);
+}
+
 std::string snapshot() {
     rescan();
     std::string s;
@@ -165,6 +296,7 @@ std::string snapshot() {
     const uint64_t wall = now_ns();
     appendf(s, "{\"now\":%llu,\"cpus\":%u,", static_cast<unsigned long long>(now), _syspage_ptr->num_cpu);
     system_json(s, wall);
+    names_json(s);
     s += ",\"components\":[";
     bool first = true;
     for (auto &[name, m] : g_comps) {
@@ -234,6 +366,7 @@ std::string snapshot() {
             });
         }
         s += ']';
+        if (alive) resources_json(s, st.pid);
         s += ",\"events\":[";
         uint32_t head = m.shm->head.load(std::memory_order_acquire);
         bool ef = true;
@@ -275,7 +408,8 @@ void system_json(std::string &s, uint64_t wall) {
     const uint64_t free_b = stat("/proc", &ps) == 0 ? static_cast<uint64_t>(ps.st_size) : 0;
 
     // Processes and threads.
-    unsigned nproc = 0, nthr = 0;
+    unsigned nproc = 0, nthr = 0, nfd = 0, ncc = 0, ntm = 0;
+    uint64_t priv = 0;
     if (DIR *d = opendir("/proc")) {
         while (dirent *e = readdir(d)) {
             if (e->d_name[0] < '0' || e->d_name[0] > '9') continue;
@@ -285,11 +419,19 @@ void system_json(std::string &s, uint64_t wall) {
             int fd = open(path, O_RDONLY);
             if (fd < 0) continue;
             procfs_info info{};
-            if (devctl(fd, DCMD_PROC_INFO, &info, sizeof info, nullptr) == EOK) nthr += info.num_threads;
+            if (devctl(fd, DCMD_PROC_INFO, &info, sizeof info, nullptr) == EOK) {
+                nthr += info.num_threads;
+                nfd += info.num_fdcons;
+                ncc += info.num_chancons;
+                ntm += info.num_timers;
+                priv += info.private_mem;
+            }
             close(fd);
         }
         closedir(d);
     }
+    appendf(s, ",\"fds\":%u,\"chancons\":%u,\"timers\":%u,\"mem_private\":%llu", nfd, ncc, ntm,
+            static_cast<unsigned long long>(priv));
     appendf(s, ",\"ram_total\":%llu,\"ram_free\":%llu,\"procs\":%u,\"threads\":%u,\"uptime_s\":%.1f,"
                "\"cycles_per_sec\":%llu}",
             static_cast<unsigned long long>(total), static_cast<unsigned long long>(free_b), nproc, nthr,

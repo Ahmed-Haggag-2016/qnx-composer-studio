@@ -898,7 +898,7 @@ async function pollLive() {
     if (checked) renderSimTable();
   } catch (e) { /* ignore */ }
 }
-const STATES = ["idle", "working", "sending", "replying", "starting"];
+const STATES = ["idle", "working", "sending", "replying", "starting", "locking"];
 let seenEv = new Set(), evLines = [];
 function renderLive() {
   if (!live || live.error || !live.components || !live.components.length) {
@@ -907,7 +907,7 @@ function renderLive() {
   }
   let h = `<tr><th>component</th><th>pid</th><th>prio</th><th>state</th><th>loops</th><th>jitter max</th><th>resp. max</th><th>misses</th><th>MsgSend max</th><th>in</th><th>value</th></tr>`;
   for (const r of live.components) {
-    const st = r.alive ? STATES[r.state] + (r.state === 2 && r.peer ? " → " + r.peer : "") : "exited";
+    const st = r.alive ? STATES[r.state] + ((r.state === 2 || r.state === 5) && r.peer ? " → " + r.peer : "") : "exited";
     h += `<tr><td>${esc(r.name)}</td><td>${r.pid}</td><td>${r.prio}</td><td class="${r.alive ? (r.state === 2 && r.age_ms > 500 ? "bad" : "") : "bad"}">${esc(st)}${r.age_ms > 1000 && r.alive ? ` (${(r.age_ms / 1000).toFixed(0)} s)` : ""}</td>
       <td>${r.ticks}</td><td>${r.period_us ? fmtUs(r.jit_max_us) : "–"}</td><td>${r.period_us ? fmtUs(r.resp_max_us) : "–"}</td>
       <td class="${r.misses ? "bad" : ""}">${r.misses}</td><td>${r.lat_max_us ? fmtUs(r.lat_max_us) : "–"}</td><td>${r.msgs_in + r.pulses_in}</td>

@@ -119,6 +119,7 @@ How response times are measured: at each period, `timer_gettime()` gives the tim
 |---|---|
 | `get` | `{"now", "cpus", "system":{cpu_busy[], ram_total, ram_free, procs, threads, uptime_s, cycles_per_sec}, "components":[{name, pid, alive, prio, ticks, misses, jit/resp/lat (now, max), state, peer, value, peers[{to, kind, count, errors, lat_us, lat_max_us}], threads[{tid, prio, real_prio, policy, state, cpu, cpu_pct, blocked_pid, blocked_ms}], events[]…}]}` |
 | `tune <name> <prio> <policy> <runmask> <period_us> <work_us> <deadline_us> <reply_work_us> <load_prio> <load_duty_pct>` | `ok <gen>`: writes the live settings and pulses the component (values are range-checked) |
+| (`get`, continued) | per component also `locks[{mutex, count, contended, wait_us, wait_max_us, hold_us, hold_max_us}]` and `res{mem_private, cpu_ms, fds, chancons, timers_n, threads_n, uid, type_id, channels[{chid, flags, send, receive, reply, pulse}], timers[{id, interval_us, overruns, clock, notify, prio, code}], irqs, conns[{coid, side, pid, chid, to}]}` (`DCMD_PROC_INFO`, `DCMD_PROC_CHANNELS`, `DCMD_PROC_TIMERS`, `DCMD_PROC_IRQS`, `ConnectServerInfo`; program names from `/proc/<pid>/exefile`); system-wide `fds`, `chancons`, `timers`, `mem_private` summed over all processes, `names[]` from `/dev/name/local`, `shm[{name, size}]` for the Studio's objects in `/dev/shmem` and `shm_total` |
 | `stopall` | kills every known component; used before each run because a model's load can starve sshd |
 
 ## 5b. Editing model
