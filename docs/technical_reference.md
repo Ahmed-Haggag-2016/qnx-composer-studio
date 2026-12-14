@@ -1,0 +1,113 @@
+# QNX Composer Studio: Technical Reference
+
+## 1. Architecture
+
+```
+ browser ─────────────── HTTP 8080 ───────────── host/studio.py ───── q++ (QNX SDP 8.0)
+   app.js   model editor, undo/redo, views          /api/check  normalise + validate + generate
+   sim.js   scheduling simulator (in the page)      /api/run    build, scp, start (SSH 2222)
+                                                     /api/live   ──TCP 8090──► qcs_monitor (QNX)
+                                                     /api/threads ──SSH──► pidin
+                                                                           │ reads /dev/shmem/qcs_*
+                                         generated components ─────────────┘ (qcs_runtime.h)
+```
+
+Every change in the page is POSTed to `/api/check` (debounced by 120 ms). The reply carries the normalised model, the findings and all generated files. The page then simulates the normalised model locally.
+
+## 2. The model
+
+JSON. Every field has a default (see [`host/composer/model.py`](../host/composer/model.py)), so `{"name": "x"}` is a valid component.
+
+| Field | Meaning | Generated as |
+|---|---|---|
+| `priority`, `policy` | 1–254; FIFO, RR or OTHER | `pthread_setschedparam()` in `main()`; the timer pulse carries the same priority |
+| `cpus` | `[]` any, `[0]`, `[0,1]`, … | `ThreadCtl(_NTO_TCTL_RUNMASK, mask)` |
+| `user`, `security_type` | uid/gid; 0 = 301, 302, … | `on -T <type> -u <uid>:<uid>` in `start.sh`; policy `type` |
+| `abilities` | extra policy abilities | added to `allow <type> self:ability { … }` |
+| `timer.period_us/work_us/deadline_us` | periodic work | `timer_create` + `SIGEV_PULSE_INIT`; `qcs::busy_us(work)` stands in for computation |
+| `server.enabled/reply_work_us/priority_inheritance` | a named channel others can send to | `ChannelCreate` (+`_NTO_CHF_FIXED_PRIORITY` when inheritance is off), `dispatch_create_channel`, `name_attach` |
+| `sends[]: to, kind, every, payload` | every N periods, `MsgSend` (blocking) or pulse | `name_open` (retried every 50 periods), `MsgSend` with a `qcs::Msg`, or `MsgSendPulse` |
+| `resmgr.path/priority` | a device path; read returns the component's value, write sets it | a thread with `resmgr_attach` and `iofunc_*` handlers |
+| `load.threads/priority/duty_pct` | busy threads (other work) | `pthread_create` + `qcs::busy_us` |
+| `code.{includes,globals,init,tick,message,pulse,write}` | your C++ | pasted into the hook functions |
+| `overrides{file: text}` | a file edited by hand | used instead of the generated text |
+
+## 3. Checks
+
+[`host/composer/validate.py`](../host/composer/validate.py). Errors block **Run on QNX**.
+
+| Rule | Level | When |
+|---|---|---|
+| `name`, `duplicate` | error | invalid or repeated name (also the channel name and file name) |
+| `priority`, `policy` | error | out of range or unknown |
+| `priority-ability` | info | above 63: the generated policy grants `priority:0-N` |
+| `outrankable` | warning | a component with a deadline at or below 63 |
+| `overload`, `deadline` | error | work ≥ period, or work > deadline |
+| `period` | warning | period below 100 µs |
+| `runmask` | error | CPU that doesn't exist |
+| `starve-network` | warning | load at or above `io-sock`'s priority (21) |
+| `starve-ssh` | info | load fills every CPU at priority ≥ 10 (sshd's) |
+| `unknown-target`, `no-channel` | error | sending to a missing component or one without a channel |
+| `blocking-dependency` | warning | a component with a deadline `MsgSend`s to a lower-priority component that has its own work |
+| `inversion` | warning | inheritance off on a server below its client |
+| `slow-reply` | warning | the reply takes longer than the client's period |
+| `deadlock` | error | a cycle of blocking sends |
+| `rate-monotonic` | warning | a shorter period with a lower priority |
+| `utilization` | error/warning/info | periodic work over the CPUs / over the rate-monotonic bound / below it |
+| `root`, `custom-code`, `resmgr-path`, `resmgr-dup` | various | as named |
+
+## 4. The simulator
+
+[`host/static/sim.js`](../host/static/sim.js) simulates 200 ms in 10 µs steps:
+
+- **Threads:** one per component (handles timer pulses, pulses and requests in priority order, like `MsgReceive`), plus load threads.
+- **Scheduling:** on each step, the highest-priority ready threads run on the CPUs their runmask allows. A thread keeps its CPU if it can. Within a priority, the longest-waiting thread goes first. A preempted thread goes to the head of its queue. A thread that becomes ready after blocking goes to the tail with a fresh time slice. Round-robin threads move to the tail after 4 ms.
+- **Messages:** `MsgSend` blocks the client until the server has done its `reply_work_us` at the client's priority (inheritance on) or its own (off). With inheritance on, a busy server also runs at the highest waiting client's priority. Pulses never block.
+- **Not modelled:** kernel and context-switch costs, caches, interrupts, resource-manager traffic, custom code.
+- **Output:** per-component timeline segments (run, wait, blocked), per-CPU segments, worst and average response, misses (a period still unfinished after its deadline counts as a miss), longest block, CPU share.
+
+## 5. Target side
+
+**Generated components** include [`runtime/qcs_runtime.h`](../runtime/qcs_runtime.h). It publishes statistics to `/qcs_<name>` (`shm_open`, single-writer seqlock) and offers `comp.log()`, `comp.set_value()` and `qcs::busy_us()`.
+
+How response times are measured: at each period, `timer_gettime()` gives the time to the next expiry, so the latest expiry was that minus the period. Counting expirations gives the backlog of queued pulses (QNX queues timer pulses rather than dropping them). Response = completion minus that release time. An earlier version used "first release plus n times the period", which drifted against the real clock tick and reported false misses at 1 kHz.
+
+**`qcs_monitor`** runs as root at priority 60. It maps every `/dev/shmem/qcs_*` object read-only, and remaps when an object is recreated (new inode, or its process is gone). It serves TCP 8090:
+
+| Command | Reply |
+|---|---|
+| `get` | `{"now", "cpus", "components":[{name, pid, alive, prio, ticks, misses, jit/resp/lat (now, max), state, peer, value, events[]…}]}` |
+| `stopall` | kills every known component; used before each run because a model's load can starve sshd |
+
+## 6. Server API
+
+| Endpoint | Body | Returns |
+|---|---|---|
+| `POST /api/check` | `{model}` | `{model (normalised), findings, files, generated, edited, runtime}` |
+| `POST /api/run` | `{model}` | starts the job: check → write `work/<system>/` → `make` → `stopall` → scp → `start.sh` |
+| `GET /api/job` | | `{state, log, system, names}` |
+| `POST /api/stop` | | stops the running system |
+| `GET /api/live` | | monitor snapshot |
+| `GET /api/threads` | | `pidin -F "%a %b %p %J %l %i"` rows for the running components |
+| `GET /api/templates`, `/api/template?name=` | | examples |
+
+The server only accepts names matching `[a-z][a-z0-9_]{0,23}` in shell commands. Custom code and hand-edited files are compiled and run as written, on your own VM.
+
+## 7. Enforcing the generated policy
+
+The Studio runs systems on the develop image, where `secpolgenerate` records but doesn't enforce. To enforce:
+1. Run the system on the develop image and save the recording: `vm_ssh cat /dev/secpolgenerate/policy > recorded.pol`.
+2. Replace the recorded rules for your component types with `work/<system>/policy.pol`.
+3. `secpolcompile` it, then build with `mkqnximage --secpol=secure --policy=<file>`.
+
+Step 2 is the important one: a recording approves everything that happened, including mistakes.
+
+## 8. Troubleshooting
+
+| Symptom | Fix |
+|---|---|
+| "can't reach the QNX VM over SSH" | `scripts/start.sh` (boots the VM), or check `vm/develop/serial.log` |
+| Thread table slow or stale | expected while a model's load fills the CPUs: sshd runs at 10 |
+| A component shows "exited" | its log in **Component log**, or `vm_ssh cat /tmp/qcs_<name>.log` |
+| Build errors | shown in the QNX tab with file and line; usually custom code or a hand-edited file |
+| Port 8080 or 2222 in use | another Studio or VM is running |

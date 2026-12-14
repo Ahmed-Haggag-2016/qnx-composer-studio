@@ -1,0 +1,110 @@
+# QNX Composer Studio
+
+**Configure a QNX 8.0 system in a browser, see what every setting does in an instant simulator, get readable QNX C++ and configuration files you can edit by hand, and run them on a real QNX 8.0 target with one click.**
+
+![QNX Composer Studio](docs/img/studio.png)
+
+- **Category:** Developer Tooling & Host Tools
+- **Runs on:** QNX SDP 8.0 (QNX Everywhere), QEMU x86_64 target, any Linux PC with KVM
+- **Hands-on tutorial:** [docs/codelab.md](docs/codelab.md) (about 45 minutes)
+
+---
+
+## The problem
+
+QNX's power is in its configuration: priorities above and below 63, FIFO vs round-robin, CPU runmasks, channels and priority inheritance, pulses vs blocking `MsgSend`, timers that deliver pulses, resource managers, user IDs and security types. Each one is a few lines of C, but their combined effect on timing is hard to predict, and a wrong combination (a priority inversion, a blocking dependency on a low-priority server, a load that starves the network stack) usually shows up late, on hardware.
+
+Teams today write these settings by hand, then build, flash and measure to find out what they did. People learning QNX read about each API separately and rarely see two of them interact.
+
+## What Composer Studio does
+
+| Step | What you get |
+|---|---|
+| **Configure** | A form for each component: priority, policy, runmask, timer period, work per period, deadline, server channel, priority inheritance, sends (MsgSend or pulse), resource manager path, CPU load threads, user, security type, abilities and custom C++ for each event. Or edit the whole model as JSON by hand. |
+| **See it at once** | An in-browser scheduling simulator reruns on every change (about 20 ms for 200 ms of system time). It draws a timeline of when each component runs, waits for a CPU or is blocked in `MsgSend`, the load on each CPU, and predicted worst-case response times and deadline misses. |
+| **Checks** | Plain-language findings with the QNX reason: priority inversion risk, blocking on a lower-priority server, cycles of `MsgSend` (deadlock), rate-monotonic order, CPU utilisation against the rate-monotonic bound, load at or above `io-sock`'s priority (21), safety components at or below 63, root components, missing channels. |
+| **Generated code** | One commented C++ program per component with every QNX call written out (`pthread_setschedparam`, `ThreadCtl(_NTO_TCTL_RUNMASK)`, `ChannelCreate`/`name_attach`, `timer_create` + `SIGEV_PULSE_INIT`, `MsgSend`/`MsgReply`/`MsgSendPulse`, `resmgr_attach` + `iofunc_*`), plus a Makefile, start/stop scripts (`on -T <type> -u <uid>`), security-policy rules and a buildfile fragment. **Every file is editable in the Studio**; the build then uses your version. |
+| **Run on QNX** | Generates, builds with `q++`, copies to the QNX VM and starts the system. A small monitor on the target reports real response times, deadline misses and `MsgSend` round trips, shown next to the simulator's prediction, plus the live `pidin` thread state and each component's log. |
+| **Undo** | Every change is a step: Undo/Redo (Ctrl+Z / Ctrl+Shift+Z) and a History list to jump back to any earlier state. |
+| **Learn** | Seven examples, each built around one QNX lesson: periodic task, client/server, priority inversion, CPU partitioning, rate-monotonic priorities, a vehicle ECU, and a deadlock. |
+
+## Does the simulator match QNX?
+
+Measured with `scripts/qnx_check.py` on QNX 8.0 in QEMU/KVM (2 vCPUs). The simulator ignores kernel overheads, caches and interrupts, so QNX is usually a little slower. The point is that the simulator gets the *shape* right instantly, and QNX confirms it in seconds.
+
+| Example | What the simulator predicts | What QNX measured |
+|---|---|---|
+| 6 · Vehicle ECU, brake (1 ms, priority 90) | worst response 0.22 ms, 0 misses | 0.47 ms, 0 misses |
+| 6 · Vehicle ECU, steering (2 ms, priority 80) | 0.60 ms, 0 misses | 0.84 ms, 0 misses |
+| 6 · Vehicle ECU, ADAS (20 ms, priority 30) | 4.64 ms, 0 misses | 4.23 ms, 0 misses |
+| 2 · Client/server, control loop (1 ms) | 0.26 ms | 0.27 ms |
+| 3 · Priority inversion, inheritance OFF | controller never finishes a period | controller never finishes a period |
+| 3 · Priority inversion, inheritance ON | 0.83 ms | 1.15 ms |
+| 4 · CPU partitioning, loop moved to the free CPU | 0.51 ms | 1.48 ms |
+| 5 · Rate-monotonic (wrong order), fast task | 6.6 ms, 200 misses/s | 5.9–6.9 ms, 150–200 misses/s |
+
+**Known difference:** for round-robin sharing at equal priority (example 4 before the fix), both agree on the worst case (8.5 ms vs 9.5 ms), but the simulator predicts many more misses than QNX shows. Trust the QNX column there.
+
+## Quick start
+
+You need QNX SDP 8.0 from QNX Everywhere at `~/qnx800` (set `QNX_ENV` otherwise), `qemu-system-x86_64`, Python 3 and a browser.
+
+```bash
+git clone <this repo> && cd qnx-composer-studio
+scripts/start.sh             # builds the QNX image the first time, boots it, opens http://127.0.0.1:8080
+scripts/start.sh --no-vm     # simulator and code generation only, no QNX needed
+```
+
+Then:
+1. Pick an example from **Examples…**, or **New**.
+2. Change anything in **Configure** (or **JSON**) and watch the timeline and table update.
+3. Read **Checks**.
+4. Open **Generated code**, read it, edit it if you like.
+5. Press **▶ Run on QNX** and compare the blue measured columns with the prediction. The **QNX (live)** tab shows the build log, `pidin` thread state and component logs.
+
+Generated files are written to `work/<system>/`, ready to copy into your project.
+
+## Build and run details
+
+| | |
+|---|---|
+| QNX version | QNX SDP 8.0 (QNX Everywhere, non-commercial) |
+| Target | QEMU x86_64 with KVM, 2 vCPUs, image built by `mkqnximage --type=qemu --secpol=develop` |
+| Toolchain | `q++ -Vgcc_ntox86_64_cxx`, `-std=gnu++20` (the generated Makefile takes `CPU=aarch64le` for a Raspberry Pi) |
+| Host | Python 3 standard library only; the page is plain HTML/JS |
+
+## Where QNX is used (evidence)
+
+| File | QNX features |
+|---|---|
+| [`host/composer/codegen.py`](host/composer/codegen.py) | Generates QNX C++: `pthread_setschedparam(SCHED_FIFO/RR/OTHER)`, `ThreadCtl(_NTO_TCTL_RUNMASK)`, `ChannelCreate(_NTO_CHF_FIXED_PRIORITY …)`, `dispatch_create_channel` + `name_attach`, `name_open`, `timer_create` + `SIGEV_PULSE_INIT`, `MsgReceive`/`MsgReply`/`MsgError`, `MsgSend`, `MsgSendPulse`, `resmgr_attach` with `iofunc_read_verify`/`iofunc_write_verify`/`resmgr_msgget`; `on -T … -u …` start scripts; secpol rules (`type`, `allow_attach`, `self:ability`, `channel connect`, `priority:0-N`, `settypeid`); mkifs buildfile lines |
+| [`host/composer/validate.py`](host/composer/validate.py) | QNX-specific checks: priority 63 limit and the `priority` ability, `io-sock` at 21, priority inheritance and `_NTO_CHF_FIXED_PRIORITY`, `MsgSend` blocking chains and deadlock cycles, runmask validity |
+| [`runtime/qcs_runtime.h`](runtime/qcs_runtime.h) | Shared-memory statistics (`shm_open`, seqlock), `ClockCycles()` and `SYSPAGE_ENTRY(qtime)`, release times from `timer_gettime()` |
+| [`runtime/qcs_monitor.cpp`](runtime/qcs_monitor.cpp) | Reads `/dev/shmem/qcs_*` objects, serves them over TCP, stops components without SSH |
+| [`host/static/sim.js`](host/static/sim.js) | Models QNX scheduling: fixed priorities on several CPUs, runmasks, FIFO and round-robin (4 ms slice), pulse priority, `MsgSend` with and without priority inheritance |
+| [`scripts/build_image.sh`](scripts/build_image.sh), [`vm/run_vm.sh`](vm/run_vm.sh) | `mkqnximage` image and headless QEMU |
+| [`scripts/qnx_check.py`](scripts/qnx_check.py) | Runs examples on QNX and prints the measured numbers above |
+
+## Repository layout
+
+```
+host/studio.py         Studio server (HTTP 8080): check, build, deploy, live data
+host/composer/         model defaults, checks, code generator
+host/static/           the page: app.js (editor, undo, views), sim.js (simulator), style.css
+runtime/               target side: qcs_runtime.h (included by generated code), qcs_monitor.cpp
+templates/             the seven examples
+scripts/               start.sh, build_image.sh, qnx_check.py, browser_check.py
+docs/                  codelab, technical reference, video script
+work/                  generated files per system (not committed)
+```
+
+## Limitations
+
+- The simulator is a model: it ignores kernel overhead, caches, interrupts and the exact QNX round-robin bookkeeping, and doesn't simulate resource-manager traffic or custom code. QNX is the reference; the Studio always shows both.
+- The generated security-policy rules are shown and saved, but the Studio runs systems on the **develop** image, which records rather than enforces. Enforcing means merging `policy.pol` into your system policy and building a secure image (see the technical reference).
+- One thread per component (plus optional resource-manager and load threads). Thread pools and more complex servers are written by hand in the generated file.
+- x86_64 builds by default; the Makefile also targets `aarch64le`, which we haven't tested on hardware.
+
+## License
+
+Apache-2.0. See [LICENSE](LICENSE).

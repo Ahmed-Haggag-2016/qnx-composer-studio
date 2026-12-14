@@ -114,7 +114,7 @@ def main(argv):
             print(js(ws, argv[2]))
         elif cmd == "shot":
             if len(argv) > 3:
-                js(ws, f"showTab({json.dumps(argv[3])})")
+                js(ws, argv[3])  # JavaScript to run first, e.g. showTab('rtabs','qnx')
             time.sleep(3)
             shot(ws, argv[2])
         elif cmd == "run":
