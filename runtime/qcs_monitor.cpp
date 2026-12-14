@@ -3,6 +3,8 @@
 // serves them as JSON on TCP 8090 for the Composer Studio dashboard.
 //
 //   get      -> {"now":..., "components":[{...}, ...]}
+//   stopall  -> ends every component it knows about. The Studio uses this instead
+//               of SSH, because a model's CPU load can starve sshd (priority 10).
 //
 // It runs at priority 60, above the CPU load a model may create (keep that
 // below io-sock at 21), so the live view keeps working when components starve.
@@ -24,6 +26,7 @@ namespace {
 
 struct Mapped {
     const qcs::Shm *shm = nullptr;
+    ino_t ino = 0;  // start.sh deletes and recreates the object: a new inode means remap
 };
 std::map<std::string, Mapped> g_comps;
 
@@ -34,15 +37,27 @@ void rescan() {
     while (dirent *e = readdir(d)) {
         if (std::strncmp(e->d_name, "qcs_", 4) != 0) continue;
         std::string name = e->d_name + 4;
-        seen[name] = true;
-        if (g_comps.count(name)) continue;
         std::string path = std::string("/") + e->d_name;
+        struct stat cur{};
+        if (stat((std::string("/dev/shmem") + path).c_str(), &cur) != 0) continue;
+        seen[name] = true;
+        auto it = g_comps.find(name);
+        if (it != g_comps.end()) {
+            // Same object, unless it was recreated: the inode can be reused, so also
+            // remap when the process the object describes no longer exists.
+            qcs::Stats st{};
+            bool gone = it->second.shm && it->second.shm->stats.load(st) && st.pid > 0 && kill(st.pid, 0) == -1 &&
+                        errno == ESRCH;
+            if (it->second.ino == cur.st_ino && !gone) continue;
+            munmap(const_cast<qcs::Shm *>(it->second.shm), sizeof(qcs::Shm));
+            g_comps.erase(it);
+        }
         int fd = shm_open(path.c_str(), O_RDONLY, 0);
         if (fd < 0) continue;
         struct stat st{};
         if (fstat(fd, &st) == 0 && st.st_size >= static_cast<off_t>(sizeof(qcs::Shm))) {
             void *p = mmap(nullptr, sizeof(qcs::Shm), PROT_READ, MAP_SHARED, fd, 0);
-            if (p != MAP_FAILED) g_comps[name].shm = static_cast<const qcs::Shm *>(p);
+            if (p != MAP_FAILED) g_comps[name] = Mapped{static_cast<const qcs::Shm *>(p), cur.st_ino};
         }
         close(fd);
     }
@@ -127,6 +142,17 @@ std::string snapshot() {
     return s;
 }
 
+std::string stopall() {
+    rescan();
+    int n = 0;
+    for (auto &[name, m] : g_comps) {
+        if (!m.shm || m.shm->magic != qcs::kMagic) continue;
+        qcs::Stats st{};
+        if (m.shm->stats.load(st) && st.pid > 0 && kill(st.pid, SIGKILL) == 0) ++n;
+    }
+    return "ok " + std::to_string(n) + "\n";
+}
+
 bool serve(int c, std::string &buf) {
     char chunk[512];
     ssize_t n = recv(c, chunk, sizeof chunk, 0);
@@ -138,7 +164,7 @@ bool serve(int c, std::string &buf) {
         std::string line = buf.substr(0, pos);
         buf.erase(0, pos + 1);
         if (!line.empty() && line.back() == '\r') line.pop_back();
-        std::string out = line == "get" ? snapshot() : "error unknown command\n";
+        std::string out = line == "get" ? snapshot() : line == "stopall" ? stopall() : "error unknown command\n";
         if (send(c, out.data(), out.size(), 0) < 0) return false;
     }
     return true;

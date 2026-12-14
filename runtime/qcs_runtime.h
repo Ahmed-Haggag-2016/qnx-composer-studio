@@ -163,24 +163,46 @@ public:
         publish();
     }
 
+    // Tell the runtime which timer drives this component, so it can measure
+    // lateness from the kernel's own schedule (see tick_begin).
+    void use_timer(timer_t tid) { tid_ = tid; has_tid_ = true; }
+
     // Call at the start and end of every timer period.
+    // When was this period released? timer_gettime() gives the time to the next
+    // expiry, so the latest expiry was (next - period). Counting expirations from
+    // there gives the backlog of queued pulses, without drift between the
+    // nominal period and the clock's real tick.
     void tick_begin() {
         const uint64_t now = ClockCycles();
-        release_ = now;
-        if (prev_ && period_cyc_ > 0) {
-            const double interval = static_cast<double>(now - prev_);
-            const double jit = std::fabs(interval - period_cyc_) * 1e6 / static_cast<double>(cps());
-            st_.jit_us = static_cast<float>(jit);
-            st_.jit_max_us = std::max(st_.jit_max_us, st_.jit_us);
-            win_ = std::max(win_, st_.jit_us);
-            late_us_ = std::max(0.0, (interval - period_cyc_) * 1e6 / static_cast<double>(cps()));
+        if (has_tid_ && period_cyc_ > 0) {
+            itimerspec its{};
+            timer_gettime(tid_, &its);
+            const double rem = (static_cast<double>(its.it_value.tv_sec) * 1e9 + its.it_value.tv_nsec) *
+                               static_cast<double>(cps()) / 1e9;
+            const double latest = static_cast<double>(now) + rem - period_cyc_;
+            if (!have_latest_) {
+                expirations_ = 1;
+            } else {
+                const double k = std::round((latest - prev_latest_) / period_cyc_);
+                if (k > 0) expirations_ += static_cast<uint64_t>(k);
+            }
+            prev_latest_ = latest;
+            have_latest_ = true;
+            const double backlog = expirations_ > st_.ticks + 1 ? static_cast<double>(expirations_ - st_.ticks - 1) : 0.0;
+            release_ = static_cast<uint64_t>(std::max(0.0, latest - backlog * period_cyc_));
+        } else {
+            if (!first_) first_ = now;
+            release_ = first_ + static_cast<uint64_t>(static_cast<double>(st_.ticks) * period_cyc_);
         }
-        prev_ = now;
+        const double late = now > release_ ? cycles_to_us(now - release_) : 0.0;
+        st_.jit_us = static_cast<float>(late);  // release jitter: how late this period started
+        st_.jit_max_us = std::max(st_.jit_max_us, st_.jit_us);
+        win_ = std::max(win_, st_.jit_us);
         st_.state = kWorking;
     }
     void tick_end() {
-        const double exec = cycles_to_us(ClockCycles() - release_);
-        st_.resp_us = static_cast<float>(late_us_ + exec);
+        const uint64_t now = ClockCycles();
+        st_.resp_us = static_cast<float>(now > release_ ? cycles_to_us(now - release_) : 0.0);
         st_.resp_max_us = std::max(st_.resp_max_us, st_.resp_us);
         if (st_.deadline_us && st_.resp_us > st_.deadline_us) st_.misses++;
         st_.ticks++;
@@ -261,8 +283,11 @@ private:
     Shm *shm_ = nullptr;
     Stats st_{};
     double period_cyc_ = 0;
-    uint64_t prev_ = 0, release_ = 0, win_start_ = 0;
-    double late_us_ = 0;
+    uint64_t first_ = 0, release_ = 0, win_start_ = 0;
+    timer_t tid_{};
+    bool has_tid_ = false, have_latest_ = false;
+    double prev_latest_ = 0;
+    uint64_t expirations_ = 0;
     float win_ = 0;
     uint32_t seq_ = 0;
 };

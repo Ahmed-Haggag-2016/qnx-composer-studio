@@ -283,6 +283,7 @@ def component_cpp(model, c):
         w(f"    its.it_value.tv_nsec = {(period % 1000000) * 1000};")
         w("    its.it_interval = its.it_value;")
         w("    timer_settime(tid, 0, &its, nullptr);")
+        w("    comp.use_timer(tid);  // lets the runtime measure lateness from the timer's schedule")
         w("")
         step += 1
     w(f"    comp.configured({prio}, {POLICY_N.get(c['policy'], 2)}, 0x{mask:x}u, {period}, {t['deadline_us']}, {work});")

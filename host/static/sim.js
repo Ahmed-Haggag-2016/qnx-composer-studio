@@ -52,7 +52,8 @@ const SIM = (() => {
       else arr.push({start: t, end: t + DT, v});
     };
 
-    const ready = t => { t.state = "ready"; t.seq = seqCounter++; };
+    // Becoming ready after blocking: back of its priority's queue, with a fresh time slice.
+    const ready = t => { t.state = "ready"; t.seq = seqCounter++; t.slice = RR_SLICE; };
     const deadline = c => (c.timer.deadline_us || c.timer.period_us);
 
     // Pick the next job for a main thread: highest priority first (QNX queues
@@ -80,10 +81,13 @@ const SIM = (() => {
     }
 
     function startJob(t, now) {
+      const wasRunning = t.state === "running";
       t.job = nextJob(t);
       if (!t.job) { t.state = "idle"; return; }
       t.job.started = t.job.started ?? now;
-      ready(t);
+      // A queued pulse or message is returned by MsgReceive() without blocking,
+      // so a running thread just carries on.
+      if (!wasRunning) ready(t);
     }
 
     function deliver(target, job, now) {
@@ -129,7 +133,7 @@ const SIM = (() => {
         st.respMax = Math.max(st.respMax, resp);
         st.respSum += resp;
         st.lateMax = Math.max(st.lateMax, j.started - j.release);
-        if (resp > deadline(c)) st.misses++;
+        if (resp > deadline(c) && !j.missed) st.misses++;
       } else if (j.type === "req") {
         const cl = j.client;
         const bs = stats[cl.comp];
@@ -141,6 +145,18 @@ const SIM = (() => {
       }
       t.job = null;
       startJob(t, now + DT);
+    }
+
+    // A period that is still unfinished after its deadline is a miss, even if it never completes.
+    function checkLate(ci, now) {
+      const t = byName[comps[ci].name], dl = deadline(comps[ci]);
+      for (const j of [t.job, ...t.jobs]) {
+        if (j && j.type === "tick" && !j.missed && now - j.release > dl) {
+          j.missed = true;
+          stats[ci].misses++;
+          stats[ci].respMax = Math.max(stats[ci].respMax, now - j.release);
+        }
+      }
     }
 
     const horizon = horizonMs * 1000;
@@ -156,6 +172,7 @@ const SIM = (() => {
             if (n % Math.max(1, s.every) === 0) steps.push(s.kind === "pulse" ? {pulse: s.to} : {send: s.to});
           }
           if (t.job && t.job.type === "tick") stats[ci].overruns++;
+          checkLate(ci, now);
           deliver(t, {type: "tick", release: nextRelease[ci], prio: c.priority, runPrio: c.priority, left: 0, steps}, now);
           stats[ci].releases++;
           nextRelease[ci] += c.timer.period_us;
@@ -220,6 +237,11 @@ const SIM = (() => {
       for (const t of threads) if (t.state === "blocked" && t.kind === "main") stats[t.comp].blocked += DT;
     }
 
+    comps.forEach((c, ci) => { if (c.timer.period_us) checkLate(ci, horizon); });
+    for (const t of threads) {
+      if (t.state === "blocked" && t.kind === "main")
+        stats[t.comp].blockedMax = Math.max(stats[t.comp].blockedMax, horizon - t.blockStart);
+    }
     const secs = horizon / 1e6;
     return {
       horizon, ncpu, lanes, cpuLanes,

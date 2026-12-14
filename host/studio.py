@@ -154,6 +154,10 @@ class Job:
         self.say(f"2/4 built {len(names)} programs with q++ in {time.time() - t0:.1f} s")
 
         prev = self.system
+        r = LIVE.call("stopall")  # works even when CPU load starves sshd
+        if r.startswith("ok"):
+            self.say(f"   stopped the previous system through qcs_monitor ({r[3:]} processes)")
+            time.sleep(0.3)
         mon = ROOT / "build" / "qcs_monitor"
         if not mon.exists() or mon.stat().st_mtime < (RUNTIME / "qcs_monitor.cpp").stat().st_mtime:
             mon.parent.mkdir(exist_ok=True)
@@ -173,11 +177,12 @@ class Job:
         if r.returncode != 0:
             self.say("✗ copy failed: " + r.stderr[-300:])
             return False
-        vm("pidin -F '%n' | grep -q qcs_monitor || (mkdir -p /data/qcs && true)")
         subprocess.run(SCP + [str(mon), "root@127.0.0.1:/data/qcs/qcs_monitor.new"], stdin=subprocess.DEVNULL,
                        capture_output=True, timeout=60)
-        vm("cd /data/qcs; if ! pidin -F '%n' | grep -q qcs_monitor; then mv -f qcs_monitor.new qcs_monitor; "
-           "chmod +x qcs_monitor; ./qcs_monitor </dev/null >/tmp/qcs_monitor.log 2>&1 & fi")
+        # Replace the monitor only when its binary changed.
+        vm("cd /data/qcs; if ! cmp -s qcs_monitor.new qcs_monitor || ! pidin -F '%n' | grep -q qcs_monitor; then "
+           "slay -Q qcs_monitor; sleep 1; mv -f qcs_monitor.new qcs_monitor; chmod +x qcs_monitor; "
+           "./qcs_monitor </dev/null >/tmp/qcs_monitor.log 2>&1 & fi")
         self.say(f"3/4 copied to /data/qcs/{sysn}/ on the VM")
         rc, o = vm(f"cd /data/qcs/{sysn} && chmod +x * && ./start.sh", timeout=40)
         with self.lock:
@@ -190,7 +195,8 @@ class Job:
 
     def stop(self):
         sysn = self.system
-        if sysn and NAME_RE.match(sysn):
+        r = LIVE.call("stopall")
+        if not r.startswith("ok") and sysn and NAME_RE.match(sysn):
             vm(f"/data/qcs/{sysn}/stop.sh", timeout=20)
         with self.lock:
             self.names = []
@@ -206,6 +212,17 @@ class Live:
 
     def __init__(self):
         self.lock, self.sock, self.file = threading.Lock(), None, None
+
+    def call(self, cmd):
+        with self.lock:
+            try:
+                s = socket.create_connection(("127.0.0.1", 8090), timeout=3)
+                s.sendall(cmd.encode() + b"\n")
+                r = s.makefile("r").readline().strip()
+                s.close()
+                return r
+            except OSError:
+                return ""
 
     def get(self):
         with self.lock:
