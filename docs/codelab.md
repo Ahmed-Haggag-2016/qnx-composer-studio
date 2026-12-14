@@ -79,7 +79,7 @@ int chid = ChannelCreate(_NTO_CHF_DISCONNECT | _NTO_CHF_UNBLOCK | _NTO_CHF_FIXED
 
 `_NTO_CHF_FIXED_PRIORITY` means the driver keeps its own priority (5) while serving, so `media` at 10 always wins. That's a **priority inversion**: a medium-priority task blocks a high-priority one through a low-priority one.
 
-Press **Run on QNX**, then open the **QNX (live)** tab. The thread table shows `controller` in `SEND` (its message is never received) and `driver` `READY` at priority 5, never getting a CPU.
+Press **Run on QNX**, then open the **QNX (live)** tab. The thread table shows `controller` blocked in `SEND` or `REPLY` (depending on whether the driver got its message before the load started) and `driver` `READY` at priority 5, never getting a CPU to finish. The **Measured on QNX** table says `sending → driver` with the time it has been waiting.
 
 Now tick **priority inherit.** for `driver`. The flag disappears from `driver.cpp`, and the simulator shows `controller` finishing every period. Run on QNX again. The thread table now shows `driver` running at 50 while it serves `controller`.
 

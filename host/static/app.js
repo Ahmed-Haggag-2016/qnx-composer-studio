@@ -99,7 +99,8 @@ function set(obj, path, v) {
 function field(label, path, type, opts = {}) {
   const c = model.components[selected];
   // Show the default when the model doesn't set the field (the checked, normalised model has it).
-  const norm = checked && checked.model.components[selected];
+  const nc = checked && checked.model.components[selected];
+  const norm = nc && nc.name === c.name ? nc : null;  // only if the check is for this model
   let v = get(c, path);
   if (v === undefined && norm) v = get(norm, path);
   const id = "f_" + path.replace(/\./g, "_");
