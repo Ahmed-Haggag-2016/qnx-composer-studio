@@ -524,58 +524,98 @@ function renderChecks() {
 
 // ---- simulator view -------------------------------------------------------------
 let live = null, livePrev = null, liveRates = {}, liveNames = [], lastSystem = "";
+// Timeline view: start and length of the visible window, lane height (zoom and pan with the mouse).
+const view = {start: 0, len: 50000, laneH: 20};
+let simMs = 0;
 function renderSim(ms) {
   if (!sim || !checked) return;
+  if (ms != null) simMs = ms;
   const comps = checked.model.components;
-  const winUs = +$("win").value * 1000;
+  view.len = Math.max(500, Math.min(sim.horizon, view.len));
+  view.start = Math.max(0, Math.min(sim.horizon - view.len, view.start));
+  const t0 = view.start, t1 = view.start + view.len, winUs = view.len;
   const cv = $("timeline"), dpr = devicePixelRatio || 1;
-  const laneH = 20, cpuH = 16, top = 18, labelW = 110;
+  const laneH = view.laneH, cpuH = Math.max(12, Math.round(laneH * 0.8)), top = 18, labelW = 110;
   const H = top + comps.length * laneH + 10 + sim.ncpu * cpuH + 8;
   const W = cv.clientWidth;
   cv.width = W * dpr; cv.height = H * dpr; cv.style.height = H + "px";
   const g = cv.getContext("2d");
   g.setTransform(dpr, 0, 0, dpr, 0, 0);
   g.fillStyle = "#0f141a"; g.fillRect(0, 0, W, H);
-  const x = t => labelW + (t / winUs) * (W - labelW - 8);
-  // grid
+  const x = t => labelW + ((t - t0) / winUs) * (W - labelW - 8);
+  const seg = (arr, y, h, color) => {
+    for (const s of arr) {
+      if (s.end < t0) continue;
+      if (s.start > t1) break;
+      g.fillStyle = color(s);
+      const a = Math.max(s.start, t0), b = Math.min(s.end, t1);
+      g.fillRect(x(a), y, Math.max(1, x(b) - x(a)), h);
+    }
+  };
+  // grid: about 10 labelled lines whatever the zoom
   g.font = "10px system-ui"; g.fillStyle = "#8b949e"; g.strokeStyle = "#21262d";
-  const step = winUs <= 20000 ? 1000 : winUs <= 50000 ? 5000 : winUs <= 100000 ? 10000 : 20000;
-  for (let t = 0; t <= winUs; t += step) { g.beginPath(); g.moveTo(x(t), top - 4); g.lineTo(x(t), H); g.stroke(); g.fillText(t / 1000 + " ms", x(t) + 2, 11); }
+  const nice = [10, 20, 50, 100, 200, 500, 1000, 2000, 5000, 10000, 20000, 50000];
+  const step = nice.find(n => winUs / n <= 12) || 50000;
+  for (let t = Math.ceil(t0 / step) * step; t <= t1; t += step) {
+    g.beginPath(); g.moveTo(x(t), top - 4); g.lineTo(x(t), H); g.stroke();
+    g.fillText(step < 1000 ? (t / 1000).toFixed(2) + " ms" : t / 1000 + " ms", x(t) + 2, 11);
+  }
   const colors = {run: "#3fb950", wait: "#d29922", blocked: "#f85149"};
+  const fs = Math.max(9, Math.min(13, laneH * 0.55));
   comps.forEach((c, i) => {
     const y = top + i * laneH;
     g.fillStyle = i === selected ? "#e6edf3" : "#c9d1d9";
-    g.font = (i === selected ? "bold " : "") + "11px system-ui";
-    g.fillText(labelOf(c).slice(0, 15), 6, y + 13);
-    g.fillStyle = colorOf(i); g.fillRect(labelW - 10, y + 4, 4, laneH - 8);
-    for (const s of sim.lanes[i]) {
-      if (s.start > winUs) break;
-      g.fillStyle = colors[s.v];
-      g.fillRect(x(s.start), y + 4, Math.max(1, x(Math.min(s.end, winUs)) - x(s.start)), laneH - 8);
-    }
+    g.font = (i === selected ? "bold " : "") + fs + "px system-ui";
+    g.fillText(labelOf(c).slice(0, 15), 6, y + laneH * 0.65);
+    g.fillStyle = colorOf(i); g.fillRect(labelW - 10, y + 3, 4, laneH - 6);
+    seg(sim.lanes[i], y + 3, laneH - 6, s => colors[s.v]);
     if (c.timer.period_us) {  // release markers
       g.fillStyle = "#e6edf388";
-      for (let t = 0; t <= winUs; t += c.timer.period_us) { g.beginPath(); g.moveTo(x(t) - 3, y + 1); g.lineTo(x(t) + 3, y + 1); g.lineTo(x(t), y + 5); g.fill(); }
+      for (let t = Math.ceil(t0 / c.timer.period_us) * c.timer.period_us; t <= t1; t += c.timer.period_us) {
+        g.beginPath(); g.moveTo(x(t) - 3, y + 1); g.lineTo(x(t) + 3, y + 1); g.lineTo(x(t), y + 5); g.fill();
+      }
     }
   });
   const cy0 = top + comps.length * laneH + 10;
   for (let k = 0; k < sim.ncpu; k++) {
     const y = cy0 + k * cpuH;
-    g.fillStyle = "#8b949e"; g.font = "11px system-ui"; g.fillText(`CPU${k} ${Math.round(sim.cpuLoad[k] * 100)}%`, 6, y + 11);
-    for (const s of sim.cpuLanes[k]) {
-      if (s.start > winUs) break;
-      const isLoad = s.v.endsWith("L"), ci = parseInt(s.v, 10);
-      g.fillStyle = isLoad ? colorOf(ci) + "55" : colorOf(ci);
-      g.fillRect(x(s.start), y + 2, Math.max(1, x(Math.min(s.end, winUs)) - x(s.start)), cpuH - 4);
-    }
+    g.fillStyle = "#8b949e"; g.font = "11px system-ui"; g.fillText(`CPU${k} ${Math.round(sim.cpuLoad[k] * 100)}%`, 6, y + cpuH * 0.7);
+    seg(sim.cpuLanes[k], y + 2, cpuH - 4, s => { const ci = parseInt(s.v, 10); return s.v.endsWith("L") ? colorOf(ci) + "55" : colorOf(ci); });
   }
   if (previewing) { g.fillStyle = "#d29922"; g.font = "bold 12px system-ui"; g.fillText("PREVIEW of unsaved changes", W - 200, H - 6); }
+  // overview bar: where the window is within the 200 ms simulated
+  g.fillStyle = "#30363d"; g.fillRect(labelW, H - 3, W - labelW - 8, 2);
+  g.fillStyle = "#a371f7"; g.fillRect(labelW + (t0 / sim.horizon) * (W - labelW - 8), H - 3, Math.max(4, (winUs / sim.horizon) * (W - labelW - 8)), 2);
   const misses = sim.stats.reduce((a, s) => a + s.misses, 0);
-  $("simstat").innerHTML = `simulated <b>200 ms</b> in <b>${ms ? ms.toFixed(0) : "–"} ms</b> · deadline misses: <b style="color:${misses ? "var(--bad)" : "var(--ok)"}">${misses}</b>`;
-  renderSimTable();
+  $("simstat").innerHTML = `simulated <b>200 ms</b> in <b>${simMs ? simMs.toFixed(0) : "–"} ms</b> · showing ${(t0 / 1000).toFixed(1)}–${(t1 / 1000).toFixed(1)} ms · deadline misses: <b style="color:${misses ? "var(--bad)" : "var(--ok)"}">${misses}</b>`;
+  if (ms != null) renderSimTable();
   const l = lesson;
   $("lesson").innerHTML = l ? `<div class="lesson"><b>${esc(l.title)}</b><br>${esc(l.lesson)}</div>` : "";
 }
+
+// Mouse wheel zooms around the pointer; drag pans; double-click resets.
+(function timelineControls() {
+  const cv = $("timeline");
+  const tAt = e => { const r = cv.getBoundingClientRect(), labelW = 110; return view.start + Math.max(0, e.clientX - r.left - labelW) / (r.width - labelW - 8) * view.len; };
+  cv.addEventListener("wheel", e => {
+    e.preventDefault();
+    if (e.shiftKey) { view.start += (e.deltaY > 0 ? 1 : -1) * view.len * 0.15; renderSim(); return; }
+    const at = tAt(e), f = e.deltaY > 0 ? 1.25 : 0.8;
+    view.start = at - (at - view.start) * f;
+    view.len *= f;
+    renderSim();
+  }, {passive: false});
+  let drag = null;
+  cv.addEventListener("mousedown", e => { drag = {x: e.clientX, start: view.start}; cv.style.cursor = "grabbing"; });
+  addEventListener("mouseup", () => { drag = null; cv.style.cursor = ""; });
+  addEventListener("mousemove", e => {
+    if (!drag) return;
+    const r = cv.getBoundingClientRect();
+    view.start = drag.start - (e.clientX - drag.x) / (r.width - 118) * view.len;
+    renderSim();
+  });
+  cv.addEventListener("dblclick", () => { view.start = 0; view.len = 50000; $("win").value = "50"; renderSim(); });
+})();
 
 function renderSimTable() {
   const comps = checked.model.components;
@@ -603,7 +643,55 @@ function renderSimTable() {
   });
   $("simtable").innerHTML = h;
 }
-$("win").onchange = () => renderSim();
+$("win").onchange = () => { view.len = +$("win").value * 1000; renderSim(); };
+$("lanes").oninput = () => { view.laneH = +$("lanes").value; savePrefs(); renderSim(); };
+$("zin").onclick = () => { const c = view.start + view.len / 2; view.len *= 0.5; view.start = c - view.len / 2; renderSim(); };
+$("zout").onclick = () => { const c = view.start + view.len / 2; view.len *= 2; view.start = c - view.len / 2; renderSim(); };
+
+// ---- layout: column splitters, maximize, UI scale (remembered in this browser) ----
+const prefs = Object.assign({cols: [360, 1, 0.95], scale: 1, laneH: 20}, JSON.parse(localStorage.getItem("qcs.layout") || "{}"));
+function savePrefs() { prefs.laneH = view.laneH; localStorage.setItem("qcs.layout", JSON.stringify(prefs)); }
+function applyLayout() {
+  const [a, b, c] = prefs.cols;
+  // column 1 in px, columns 2 and 3 share the rest
+  document.querySelector("main").style.gridTemplateColumns = `${a}px 6px minmax(0, ${b}fr) 6px minmax(0, ${c}fr)`;
+  document.documentElement.style.setProperty("--ui-scale", prefs.scale);
+  document.body.style.zoom = prefs.scale;
+  $("uiscale").textContent = Math.round(prefs.scale * 100) + "%";
+  view.laneH = prefs.laneH; $("lanes").value = prefs.laneH;
+}
+document.querySelectorAll(".splitter").forEach((sp, i) => {
+  sp.addEventListener("mousedown", e => {
+    e.preventDefault();
+    const cols = [...document.querySelectorAll("main > section")].map(x => x.getBoundingClientRect().width);
+    const x0 = e.clientX;
+    sp.classList.add("drag");
+    const move = ev => {
+      const d = (ev.clientX - x0) / prefs.scale;
+      if (i === 0) prefs.cols[0] = Math.max(240, Math.min(900, cols[0] / prefs.scale + d));
+      else { const w1 = Math.max(220, cols[1] / prefs.scale + d), w2 = Math.max(220, cols[2] / prefs.scale - d); prefs.cols[1] = w1; prefs.cols[2] = w2; }
+      applyLayout();
+      renderSim();
+    };
+    const up = () => { removeEventListener("mousemove", move); removeEventListener("mouseup", up); sp.classList.remove("drag"); savePrefs(); renderSim(); };
+    addEventListener("mousemove", move);
+    addEventListener("mouseup", up);
+  });
+  sp.addEventListener("dblclick", () => { prefs.cols = [360, 1, 0.95]; applyLayout(); savePrefs(); renderSim(); });
+});
+document.querySelectorAll(".maxbtn").forEach(b => b.onclick = () => {
+  const col = b.closest("section");
+  const on = !col.classList.contains("maxed");
+  document.querySelectorAll("main > section").forEach(x => x.classList.remove("maxed"));
+  if (on) col.classList.add("maxed");
+  b.textContent = on ? "⤡" : "⤢";
+  b.title = on ? "Restore (Esc)" : "Maximize this panel";
+  setTimeout(() => { renderSim(); if (!$("p-runtime").hidden) RT.render(live, (checked ? checked.model.components : model.components), labelOf, colorOf, fmtUs, esc); }, 30);
+});
+$("scaleup").onclick = () => { prefs.scale = Math.min(1.6, +(prefs.scale + 0.1).toFixed(2)); applyLayout(); savePrefs(); renderSim(); };
+$("scaledn").onclick = () => { prefs.scale = Math.max(0.6, +(prefs.scale - 0.1).toFixed(2)); applyLayout(); savePrefs(); renderSim(); };
+$("uiscale").onclick = () => { prefs.scale = 1; applyLayout(); savePrefs(); renderSim(); };
+applyLayout();
 addEventListener("resize", () => renderSim());
 
 // ---- generated code (editable) -----------------------------------------------------
@@ -763,13 +851,13 @@ setInterval(pollThreads, 1500);
 
 // ---- tabs, templates, files, keyboard ------------------------------------------
 function showTab(bar, t) {
-  document.querySelectorAll(`#${bar} button`).forEach(b => b.classList.toggle("on", b.dataset.t === t));
-  document.querySelectorAll(`#${bar} button`).forEach(b => { $("p-" + b.dataset.t).hidden = b.dataset.t !== t; });
+  document.querySelectorAll(`#${bar} button[data-t]`).forEach(b => b.classList.toggle("on", b.dataset.t === t));
+  document.querySelectorAll(`#${bar} button[data-t]`).forEach(b => { $("p-" + b.dataset.t).hidden = b.dataset.t !== t; });
   if (t === "sim") renderSim();
   if (t === "runtime") RT.render(live, (checked ? checked.model.components : model.components), labelOf, colorOf, fmtUs, esc);
   if (t === "json") $("json").value = JSON.stringify(model, null, 2);
 }
-for (const bar of ["ltabs", "mtabs", "rtabs"]) document.querySelectorAll(`#${bar} button`).forEach(b => b.onclick = () => showTab(bar, b.dataset.t));
+for (const bar of ["ltabs", "mtabs", "rtabs"]) document.querySelectorAll(`#${bar} button[data-t]`).forEach(b => b.onclick = () => showTab(bar, b.dataset.t));
 
 async function loadTemplates() {
   const list = await (await fetch("/api/templates")).json();
@@ -826,6 +914,9 @@ document.addEventListener("keydown", e => {
     if (!$("p-json").hidden && !$("jsonapply").disabled) applyJson();
     else if (draft && (draft.dirty || draft.index < 0)) saveDraft();
     return;
+  }
+  if (e.key === "Escape" && document.querySelector("main > section.maxed")) {
+    document.querySelector("main > section.maxed .maxbtn").click(); return;
   }
   if (e.key === "Escape" && draft && (draft.dirty || draft.index < 0) && !$("p-form").hidden) { cancelDraft(); return; }
   const inText = e.target.tagName === "TEXTAREA" || (e.target.tagName === "INPUT" && e.target.type === "text");

@@ -24,12 +24,13 @@
   <button id="run" class="primary" title="Generate, build with q++, deploy to the QNX VM and run">▶ Run on QNX</button>
   <button id="stop" class="danger">■ Stop</button>
   <span id="runpill" class="pill">QNX: not running</span>
+  <span class="scale" title="Text and panel size"><button class="small" id="scaledn">A−</button><button class="small" id="uiscale">100%</button><button class="small" id="scaleup">A+</button></span>
 </header>
 <div id="histmenu" class="menu" hidden><h2>History (click a step to go back to it)</h2><div class="history" id="history"></div></div>
 <main>
   <!-- 1. Model -->
   <section class="col">
-    <nav class="tabs" id="ltabs"><button data-t="form" class="on">Configure</button><button data-t="json">JSON (by hand)</button></nav>
+    <nav class="tabs" id="ltabs"><button data-t="form" class="on">Configure</button><button data-t="json">JSON (by hand)</button><button class="maxbtn" title="Maximize this panel">⤢</button></nav>
     <div class="pane" id="p-form"></div>
     <div class="pane" id="p-json" hidden>
       <div class="filebar"><button class="small primary" id="jsonapply" disabled title="Apply (Ctrl+S)">Apply</button>
@@ -37,20 +38,23 @@
       <textarea id="json" spellcheck="false"></textarea>
     </div>
   </section>
+  <div class="splitter" title="Drag to resize · double-click to reset"></div>
   <!-- 2. Simulator + checks -->
   <section class="col">
-    <nav class="tabs" id="mtabs"><button data-t="sim" class="on">Simulator</button><button data-t="runtime">Runtime (live)</button><button data-t="checks">Checks <span id="ncheck"></span></button></nav>
+    <nav class="tabs" id="mtabs"><button data-t="sim" class="on">Simulator</button><button data-t="runtime">Runtime (live)</button><button data-t="checks">Checks <span id="ncheck"></span></button><button class="maxbtn" title="Maximize this panel">⤢</button></nav>
     <div class="pane" id="p-sim">
       <div id="lesson"></div>
       <div class="simbar">
         <span>Window</span>
         <select id="win"><option value="10">10 ms</option><option value="20">20 ms</option><option value="50" selected>50 ms</option><option value="100">100 ms</option><option value="200">200 ms</option></select>
+        <button class="small" id="zout" title="Zoom out">−</button><button class="small" id="zin" title="Zoom in">+</button>
+        <span>lanes</span><input type="range" id="lanes" min="14" max="44" value="20" title="Lane height">
         <span class="stat" id="simstat"></span>
       </div>
       <canvas id="timeline"></canvas>
       <div class="legend"><span><i style="background:#3fb950"></i>running</span><span><i style="background:#d29922"></i>ready, waiting for a CPU</span>
         <span><i style="background:#f85149"></i>blocked in MsgSend</span><span><i style="background:#58a6ff55"></i>CPU load threads</span>
-        <span>▼ timer release</span><span style="margin-left:auto">updated on every change · no build needed</span></div>
+        <span>▼ timer release</span><span style="margin-left:auto">wheel: zoom · drag: pan · double-click: reset</span></div>
       <h2>Predicted by the simulator <span id="realhdr"></span></h2>
       <table class="t" id="simtable"></table>
       <h2>Top findings</h2>
@@ -59,9 +63,10 @@
     <div class="pane" id="p-runtime" hidden></div>
     <div class="pane findings" id="p-checks" hidden></div>
   </section>
+  <div class="splitter" title="Drag to resize · double-click to reset"></div>
   <!-- 3. Generated code + QNX -->
   <section class="col">
-    <nav class="tabs" id="rtabs"><button data-t="code" class="on">Generated code</button><button data-t="qnx">QNX (live)</button></nav>
+    <nav class="tabs" id="rtabs"><button data-t="code" class="on">Generated code</button><button data-t="qnx">QNX (live)</button><button class="maxbtn" title="Maximize this panel">⤢</button></nav>
     <div class="pane" id="p-code">
       <div class="filebar"><select id="files"></select><span class="badge" id="edited"></span>
         <button class="small" id="revert" hidden>Revert to generated</button>
