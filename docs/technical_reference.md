@@ -66,6 +66,20 @@ JSON. Every field has a default (see [`host/composer/model.py`](../host/composer
 - **Not modelled:** kernel and context-switch costs, caches, interrupts, resource-manager traffic, custom code.
 - **Output:** per-component timeline segments (run, wait, blocked), per-CPU segments, worst and average response, misses (a period still unfinished after its deadline counts as a miss), longest block, CPU share.
 
+## 4b. Response-time analysis
+
+[`host/static/rta.js`](../host/static/rta.js) gives each periodic component an upper bound on its response time (the "guaranteed ≤" column). For work `C` at priority `p` on a set of `m` CPUs it finds the smallest `r` with
+
+    r = C + B + floor( Σ_j ceil((r + T_j) / T_j) · C_j  /  m )
+
+- `j` ranges over every other periodic task, load thread (duty% of 10 ms), pulse (5 µs at the sender's priority) and served request at priority ≥ `p` that may use one of those CPUs. Equal priority counts, because FIFO and RR peers can run first. `ceil((r + T_j) / T_j)` also covers work carried in from before the window.
+- `B` is a job already running on the same thread: one thread per component handles its tick, pulses and requests to completion.
+- Dividing by `m` works because a thread is delayed only while all its CPUs are busy. This is the standard sufficient test for global fixed-priority scheduling, and classic RTA on one CPU.
+- The bound is that result for the component's own work, plus the same calculation for each blocking `MsgSend`: the request on the server's CPUs at the client's priority (inheritance on) or the server's (off), with `B` = whatever the server may already be doing.
+- Work is rounded up to the 10 µs step and each hand-off (release, send, reply) costs one step, matching the simulator, so the bound is never below it (checked with 5,500 random variants of the examples).
+- **No bound** is reported for a cycle of blocking sends (deadlock), when the iteration diverges (overload, or priority inversion with an unbounded load in the way, naming the biggest competitor), and when the bound exceeds the period: releases would then pile up, which this method doesn't analyse.
+- Not covered: kernel overheads, interrupts, VM stalls and custom code (the configured `work_us` is used).
+
 ## 5. Target side
 
 **Generated components** include [`runtime/qcs_runtime.h`](../runtime/qcs_runtime.h). It publishes statistics to `/qcs_<name>` (`shm_open`, single-writer seqlock) and offers `comp.log()`, `comp.set_value()` and `qcs::busy_us()`.

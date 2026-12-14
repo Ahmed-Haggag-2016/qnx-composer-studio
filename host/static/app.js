@@ -624,13 +624,21 @@ function renderSimTable() {
   if (running) for (const r of live.components) realBy[r.name] = r;
   $("realhdr").innerHTML = running ? `<span style="color:var(--info);text-transform:none;letter-spacing:0">· blue = measured on QNX</span>` : "";
   const cls = (bad, good) => bad ? "bad" : good ? "good" : "";
-  let h = `<tr><th>component</th><th>prio</th><th>period</th><th>worst response</th><th>deadline</th><th>misses/s</th><th>blocked max</th><th>CPU</th>${running ? "<th>QNX worst resp.</th><th>QNX misses/s</th><th>QNX MsgSend max</th>" : ""}</tr>`;
+  const rta = RTA.analyse(checked.model);
+  const rtaCell = b => {
+    if (!b) return `<td>–</td>`;
+    if (!isFinite(b.bound)) return `<td class="bad" title="${esc(b.reason)}">no bound ⓘ</td>`;
+    const tip = `proven worst case: own work + requests ${fmtUs(b.C)}, blocking ${fmtUs(b.B)}, interference from ${b.hp} higher/equal-priority thread(s) on ${b.m} CPU(s)`;
+    return `<td class="${cls(b.bound > b.D, b.bound <= b.D)}" title="${esc(tip)}">${fmtUs(b.bound)}</td>`;
+  };
+  let h = `<tr><th>component</th><th>prio</th><th>period</th><th>worst response</th><th title="Response-time analysis: an upper bound that holds for every possible timing, not just the 200 ms simulated">guaranteed ≤</th><th>deadline</th><th>misses/s</th><th>blocked max</th><th>CPU</th>${running ? "<th>QNX worst resp.</th><th>QNX misses/s</th><th>QNX MsgSend max</th>" : ""}</tr>`;
   comps.forEach((c, i) => {
     const s = sim.stats[i], r = realBy[c.name];
     const per = c.timer.period_us;
     h += `<tr class="${i === selected ? "sel" : ""}"><td><span style="color:${colorOf(i)}">■</span> ${esc(labelOf(c))}</td><td>${c.priority}${c.policy[0].toLowerCase()}</td>
       <td>${per ? fmtUs(per) : "–"}</td>
       <td class="${per ? cls(s.respMax > s.deadline, s.respMax <= s.deadline) : ""}">${per ? (s.done ? fmtUs(s.respMax) : "never ran") : "–"}</td>
+      ${rtaCell(rta[c.name])}
       <td>${per ? fmtUs(s.deadline) : "–"}</td>
       <td class="${per ? cls(s.missRate > 0, s.missRate === 0) : ""}">${per ? s.missRate.toFixed(0) : "–"}</td>
       <td class="${cls(s.blockedMax > (per || 1e12) / 2, false)}">${s.blockedMax ? fmtUs(s.blockedMax) : "–"}</td>

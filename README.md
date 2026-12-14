@@ -24,6 +24,7 @@ Teams today write these settings by hand, then build, flash and measure to find 
 |---|---|
 | **Configure** | Edits are held in a draft until you press **Save** (or **Add to system** for a new component), so the system doesn't change while you type; **Preview** simulates a draft without saving it, **Cancel** drops it. Components have a free-text name ("Body Control") and a derived code name (`body_control`) for the process, channel and files. A form for each component: priority, policy, runmask, timer period, work per period, deadline, server channel, priority inheritance, sends (MsgSend or pulse), resource manager path, CPU load threads, user, security type, abilities and custom C++ for each event. Or edit the whole model as JSON by hand. |
 | **See it at once** | An in-browser scheduling simulator reruns on every change (about 20 ms for 200 ms of system time). It draws a timeline of when each component runs, waits for a CPU or is blocked in `MsgSend`, the load on each CPU, and predicted worst-case response times and deadline misses. |
+| **Guaranteed bound** | Next to the simulated worst case, a **guaranteed ≤** column from response-time analysis: an upper bound on each component's response that holds for *every* timing, not just the 200 ms simulated, covering preemption, multiple CPUs and runmasks, blocking on servers, priority inheritance on or off, pulses and load threads. Green means the deadline is proven; red **no bound** explains why on hover ("priority inversion: driver serves the request at its own priority 5 (no inheritance), and media·load (priority 10, 100% CPU) can hold it off"). |
 | **Live compile check** | Custom C++ in the form, and hand edits in the Generated code panel, are compiled with the real QNX compiler (`q++` for x86_64) about 0.7 s after you stop typing, without saving or building. Errors and warnings appear under the box they came from, with the line and column *inside that box* (the generator marks each box's code with `// >>> custom code: <box>` comments). Unbalanced brackets are reported on the box instead of as confusing errors further down. |
 | **Checks** | Plain-language findings with the QNX reason: priority inversion risk, blocking on a lower-priority server, cycles of `MsgSend` (deadlock), rate-monotonic order, CPU utilisation against the rate-monotonic bound, load at or above `io-sock`'s priority (21), safety components at or below 63, root components, missing channels. |
 | **Generated code** | One commented C++ program per component with every QNX call written out (`pthread_setschedparam`, `ThreadCtl(_NTO_TCTL_RUNMASK)`, `ChannelCreate`/`name_attach`, `timer_create` + `SIGEV_PULSE_INIT`, `MsgSend`/`MsgReply`/`MsgSendPulse`, `resmgr_attach` + `iofunc_*`), plus a Makefile, start/stop scripts (`on -T <type> -u <uid>`), security-policy rules and a buildfile fragment. **Every file is editable in the Studio**; the build then uses your version. |
@@ -36,18 +37,20 @@ Teams today write these settings by hand, then build, flash and measure to find 
 
 Measured with `scripts/qnx_check.py` on QNX 8.0 in QEMU/KVM (2 vCPUs). The simulator ignores kernel overheads, caches and interrupts, so QNX is usually a little slower. The point is that the simulator gets the *shape* right instantly, and QNX confirms it in seconds.
 
-| Example | What the simulator predicts | What QNX measured |
-|---|---|---|
-| 6 · Vehicle ECU, brake (1 ms, priority 90) | worst response 0.22 ms, 0 misses | 0.25 ms, 0 misses in 5 s (3 in 41,000 periods over 40 s, from VM stalls) |
-| 6 · Vehicle ECU, steering (2 ms, priority 80) | 0.60 ms, 0 misses | 0.36 ms, 0 misses |
-| 6 · Vehicle ECU, ADAS (20 ms, priority 30) | 4.64 ms, 0 misses | 4.7–5.5 ms, 0 misses |
-| 2 · Client/server, control loop (1 ms) | 0.26 ms | 0.27 ms |
-| 3 · Priority inversion, inheritance OFF | controller never finishes a period | controller never finishes a period |
-| 3 · Priority inversion, inheritance ON | 0.83 ms | 1.15 ms |
-| 4 · CPU partitioning, loop moved to the free CPU | 0.51 ms | 1.48 ms |
-| 5 · Rate-monotonic (wrong order), fast task | 6.64 ms, 200 misses/s | 6.60 ms, 167 misses/s |
+| Example | What the simulator predicts | Guaranteed ≤ (analysis) | What QNX measured |
+|---|---|---|---|
+| 6 · Vehicle ECU, brake (1 ms, priority 90) | worst response 0.22 ms, 0 misses | 0.35 ms | 0.25 ms, 0 misses in 5 s (3 in 41,000 periods over 40 s, from VM stalls) |
+| 6 · Vehicle ECU, steering (2 ms, priority 80) | 0.60 ms, 0 misses | 1.15 ms | 0.36 ms, 0 misses |
+| 6 · Vehicle ECU, ADAS (20 ms, priority 30) | 4.64 ms, 0 misses | 7.35 ms | 4.7–5.5 ms, 0 misses |
+| 2 · Client/server, control loop (1 ms) | 0.26 ms | 0.37 ms | 0.27 ms |
+| 3 · Priority inversion, inheritance OFF | controller never finishes a period | no bound (priority inversion) | controller never finishes a period |
+| 3 · Priority inversion, inheritance ON | 0.83 ms | 0.84 ms | 1.15 ms |
+| 4 · CPU partitioning, loop moved to the free CPU | 0.51 ms | 0.51 ms | 1.48 ms |
+| 5 · Rate-monotonic (wrong order), fast task | 6.64 ms, 200 misses/s | no bound (longer than its period) | 6.60 ms, 167 misses/s |
 
 **Known difference:** for round-robin sharing at equal priority (example 4 before the fix), both agree on the worst case (8.5 ms vs 9.5 ms), but the simulator predicts many more misses than QNX shows. Trust the QNX column there.
+
+**About the bound:** it is proven for the model (the configured work per period, no kernel costs), so it is never below the simulator: a fuzz test of 5,500 random variants of the examples found no case where the simulator exceeded it. On real QNX in a VM, kernel costs and VM stalls can add to it (examples 3 and 4 above), so leave margin, and use the measured column as the reference. It is a sufficient test: a red bound means "not proven", not "will miss".
 
 ## Quick start
 
@@ -95,7 +98,7 @@ Generated files are written to `work/<system>/`, ready to copy into your project
 ```
 host/studio.py         Studio server (HTTP 8080): check, build, deploy, live data
 host/composer/         model defaults, checks, code generator
-host/static/           the page: app.js (editor, undo, views), sim.js (simulator), style.css
+host/static/           the page: app.js (editor, undo, views), sim.js (simulator), rta.js (response-time analysis), style.css
 runtime/               target side: qcs_runtime.h (included by generated code), qcs_monitor.cpp
 templates/             the seven examples
 scripts/               start.sh, build_image.sh, qnx_check.py, browser_check.py
