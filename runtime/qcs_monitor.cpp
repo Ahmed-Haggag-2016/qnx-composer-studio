@@ -2,7 +2,11 @@
 // qcs_monitor: reads every component's /qcs_<name> statistics (read-only) and
 // serves them as JSON on TCP 8090 for the Composer Studio dashboard.
 //
-//   get      -> {"now":..., "components":[{...}, ...]}
+//   get      -> {"now":..., "system":{...}, "components":[{...}, ...]}
+//               system: per-CPU load (from procnto's idle threads), RAM, process
+//               and thread counts. Per component: its threads straight from the
+//               kernel (DCMD_PROC_TIDSTATUS): priority, state, CPU, CPU time,
+//               what it's blocked on.
 //   stopall  -> ends every component it knows about. The Studio uses this instead
 //               of SSH, because a model's CPU load can starve sshd (priority 10).
 //
@@ -11,7 +15,9 @@
 #include "qcs_runtime.h"
 
 #include <arpa/inet.h>
+#include <devctl.h>
 #include <dirent.h>
+#include <sys/procfs.h>
 #include <map>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
@@ -20,6 +26,7 @@
 #include <sched.h>
 #include <signal.h>
 #include <string>
+#include <vector>
 #include <sys/socket.h>
 
 namespace {
@@ -72,6 +79,54 @@ void rescan() {
     }
 }
 
+// ---- kernel data -------------------------------------------------------------
+const char *state_name(unsigned s) {
+    static const char *n[] = {"DEAD", "RUNNING", "READY", "STOPPED", "SEND", "RECEIVE", "REPLY", "MQ_SEND",
+                              "MQ_RECEIVE", "WAITPAGE", "SIGSUSPEND", "SIGWAITINFO", "NANOSLEEP", "MUTEX", "CONDVAR",
+                              "JOIN", "INTR", "SEM", "WAITCTX", "RWLOCK_R", "RWLOCK_W", "BARRIER", "PIPE", "?",
+                              "CREATE", "DESTROY", "MUTEX", "TRACEBUF", "INTR_EV", "TIMER"};
+    return s < sizeof n / sizeof n[0] ? n[s] : "?";
+}
+
+uint64_t now_ns() {
+    timespec ts{};
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return static_cast<uint64_t>(ts.tv_sec) * 1000000000ull + static_cast<uint64_t>(ts.tv_nsec);
+}
+
+// Visit every thread of a process. Returns false if the process can't be read.
+template <class F>
+bool each_thread(pid_t pid, F f) {
+    char path[32];
+    std::snprintf(path, sizeof path, "/proc/%d/as", pid);
+    int fd = open(path, O_RDONLY);
+    if (fd < 0) return false;
+    procfs_status st{};
+    for (int tid = 1;; tid = st.tid + 1) {
+        std::memset(&st, 0, sizeof st);
+        st.tid = tid;
+        if (devctl(fd, DCMD_PROC_TIDSTATUS, &st, sizeof st, nullptr) != EOK) break;
+        f(st);
+    }
+    close(fd);
+    return true;
+}
+
+std::map<uint64_t, std::pair<uint64_t, uint64_t>> g_prev_cpu;  // (pid<<32|tid) -> (sutime, wall)
+
+// CPU share of a thread since the previous snapshot (0..1 of one CPU).
+double cpu_share(pid_t pid, int tid, uint64_t sutime, uint64_t wall) {
+    const uint64_t key = (static_cast<uint64_t>(pid) << 32) | static_cast<uint32_t>(tid);
+    auto it = g_prev_cpu.find(key);
+    double share = 0;
+    if (it != g_prev_cpu.end() && wall > it->second.second && sutime >= it->second.first)
+        share = static_cast<double>(sutime - it->second.first) / static_cast<double>(wall - it->second.second);
+    g_prev_cpu[key] = {sutime, wall};
+    return std::min(1.0, share);
+}
+
+void system_json(std::string &s, uint64_t wall);
+
 void appendf(std::string &s, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
 void appendf(std::string &s, const char *fmt, ...) {
     char buf[768];
@@ -96,8 +151,10 @@ std::string snapshot() {
     std::string s;
     s.reserve(16384);
     const uint64_t now = qcs::now_ms();
-    appendf(s, "{\"now\":%llu,\"cpus\":%u,\"components\":[", static_cast<unsigned long long>(now),
-            _syspage_ptr->num_cpu);
+    const uint64_t wall = now_ns();
+    appendf(s, "{\"now\":%llu,\"cpus\":%u,", static_cast<unsigned long long>(now), _syspage_ptr->num_cpu);
+    system_json(s, wall);
+    s += ",\"components\":[";
     bool first = true;
     for (auto &[name, m] : g_comps) {
         if (!m.shm || m.shm->magic != qcs::kMagic) continue;
@@ -124,6 +181,33 @@ std::string snapshot() {
         esc(s, st.peer, sizeof st.peer);
         s += ",\"value_label\":";
         esc(s, st.value_label, sizeof st.value_label);
+        s += ",\"peers\":[";
+        bool pf = true;
+        for (const qcs::PeerStat &p : st.peers) {
+            if (!p.name[0]) continue;
+            s += pf ? "{\"to\":" : ",{\"to\":";
+            pf = false;
+            esc(s, p.name, sizeof p.name);
+            appendf(s, ",\"kind\":\"%s\",\"count\":%llu,\"errors\":%u,\"lat_us\":%.1f,\"lat_max_us\":%.1f}",
+                    p.kind ? "pulse" : "send", static_cast<unsigned long long>(p.count), p.errors, p.lat_us,
+                    p.lat_max_us);
+        }
+        s += "],\"threads\":[";
+        bool tf = true;
+        if (alive) {
+            each_thread(st.pid, [&](const procfs_status &t) {
+                const double share = cpu_share(st.pid, t.tid, t.sutime, wall);
+                const bool blocked = t.state == STATE_SEND || t.state == STATE_REPLY;
+                appendf(s,
+                        "%s{\"tid\":%d,\"prio\":%u,\"real_prio\":%u,\"policy\":%u,\"state\":\"%s\",\"cpu\":%u,"
+                        "\"cpu_pct\":%.1f,\"blocked_pid\":%d,\"blocked_ms\":%.1f}",
+                        tf ? "" : ",", t.tid, t.priority, t.real_priority, t.policy, state_name(t.state), t.last_cpu,
+                        share * 100.0, blocked ? t.blocked.connect.pid : 0,
+                        static_cast<double>(t.nsec_since_block) / 1e6);
+                tf = false;
+            });
+        }
+        s += ']';
         s += ",\"events\":[";
         uint32_t head = m.shm->head.load(std::memory_order_acquire);
         bool ef = true;
@@ -140,6 +224,50 @@ std::string snapshot() {
     }
     s += "]}\n";
     return s;
+}
+
+// Hardware and OS layer.
+void system_json(std::string &s, uint64_t wall) {
+    // Per-CPU load: procnto (pid 1) has one idle thread per CPU, at priority 0.
+    const unsigned ncpu = _syspage_ptr->num_cpu;
+    std::vector<double> idle(ncpu, 0.0);
+    each_thread(1, [&](const procfs_status &t) {
+        if (t.priority == 0 && t.last_cpu < ncpu) idle[t.last_cpu] = cpu_share(1, t.tid, t.sutime, wall);
+    });
+    s += "\"system\":{\"cpu_busy\":[";
+    for (unsigned k = 0; k < ncpu; ++k) appendf(s, "%s%.3f", k ? "," : "", std::max(0.0, 1.0 - idle[k]));
+    s += ']';
+
+    // RAM: total from the system page, free from the size of /proc (a QNX convention).
+    uint64_t total = 0;
+    const char *strings = SYSPAGE_ENTRY(strings)->data;
+    const asinfo_entry *as = SYSPAGE_ENTRY(asinfo);
+    const unsigned nas = SYSPAGE_ENTRY_SIZE(asinfo) / sizeof(asinfo_entry);
+    for (unsigned i = 0; i < nas; ++i)
+        if (std::strcmp(strings + as[i].name, "ram") == 0) total += as[i].end - as[i].start + 1;
+    struct stat ps{};
+    const uint64_t free_b = stat("/proc", &ps) == 0 ? static_cast<uint64_t>(ps.st_size) : 0;
+
+    // Processes and threads.
+    unsigned nproc = 0, nthr = 0;
+    if (DIR *d = opendir("/proc")) {
+        while (dirent *e = readdir(d)) {
+            if (e->d_name[0] < '0' || e->d_name[0] > '9') continue;
+            ++nproc;
+            char path[48];
+            std::snprintf(path, sizeof path, "/proc/%s/as", e->d_name);
+            int fd = open(path, O_RDONLY);
+            if (fd < 0) continue;
+            procfs_info info{};
+            if (devctl(fd, DCMD_PROC_INFO, &info, sizeof info, nullptr) == EOK) nthr += info.num_threads;
+            close(fd);
+        }
+        closedir(d);
+    }
+    appendf(s, ",\"ram_total\":%llu,\"ram_free\":%llu,\"procs\":%u,\"threads\":%u,\"uptime_s\":%.1f,"
+               "\"cycles_per_sec\":%llu}",
+            static_cast<unsigned long long>(total), static_cast<unsigned long long>(free_b), nproc, nthr,
+            static_cast<double>(wall) / 1e9, static_cast<unsigned long long>(SYSPAGE_ENTRY(qtime)->cycles_per_sec));
 }
 
 std::string stopall() {

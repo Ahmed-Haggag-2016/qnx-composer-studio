@@ -4,6 +4,8 @@
 
 ![QNX Composer Studio](docs/img/studio.png)
 
+![Runtime view: application, message passing, threads, OS and hardware, live from QNX](docs/img/runtime.png)
+
 - **Category:** Developer Tooling & Host Tools
 - **Runs on:** QNX SDP 8.0 (QNX Everywhere), QEMU x86_64 target, any Linux PC with KVM
 - **Hands-on tutorial:** [docs/codelab.md](docs/codelab.md) (about 45 minutes)
@@ -20,11 +22,12 @@ Teams today write these settings by hand, then build, flash and measure to find 
 
 | Step | What you get |
 |---|---|
-| **Configure** | A form for each component: priority, policy, runmask, timer period, work per period, deadline, server channel, priority inheritance, sends (MsgSend or pulse), resource manager path, CPU load threads, user, security type, abilities and custom C++ for each event. Or edit the whole model as JSON by hand. |
+| **Configure** | Edits are held in a draft until you press **Save** (or **Add to system** for a new component), so the system doesn't change while you type; **Preview** simulates a draft without saving it, **Cancel** drops it. Components have a free-text name ("Body Control") and a derived code name (`body_control`) for the process, channel and files. A form for each component: priority, policy, runmask, timer period, work per period, deadline, server channel, priority inheritance, sends (MsgSend or pulse), resource manager path, CPU load threads, user, security type, abilities and custom C++ for each event. Or edit the whole model as JSON by hand. |
 | **See it at once** | An in-browser scheduling simulator reruns on every change (about 20 ms for 200 ms of system time). It draws a timeline of when each component runs, waits for a CPU or is blocked in `MsgSend`, the load on each CPU, and predicted worst-case response times and deadline misses. |
 | **Checks** | Plain-language findings with the QNX reason: priority inversion risk, blocking on a lower-priority server, cycles of `MsgSend` (deadlock), rate-monotonic order, CPU utilisation against the rate-monotonic bound, load at or above `io-sock`'s priority (21), safety components at or below 63, root components, missing channels. |
 | **Generated code** | One commented C++ program per component with every QNX call written out (`pthread_setschedparam`, `ThreadCtl(_NTO_TCTL_RUNMASK)`, `ChannelCreate`/`name_attach`, `timer_create` + `SIGEV_PULSE_INIT`, `MsgSend`/`MsgReply`/`MsgSendPulse`, `resmgr_attach` + `iofunc_*`), plus a Makefile, start/stop scripts (`on -T <type> -u <uid>`), security-policy rules and a buildfile fragment. **Every file is editable in the Studio**; the build then uses your version. |
 | **Run on QNX** | Generates, builds with `q++`, copies to the QNX VM and starts the system. A small monitor on the target reports real response times, deadline misses and `MsgSend` round trips, shown next to the simulator's prediction, plus the live `pidin` thread state and each component's log. |
+| **Runtime (live)** | The running system, layer by layer, every 0.5 s straight from the QNX kernel: **hardware** (per-CPU load from procnto's idle threads, RAM), **OS** (processes, threads, uptime, clock), **threads** (each component's threads from `DCMD_PROC_TIDSTATUS`: priority, inherited priority, policy, state, CPU, CPU use, what a blocked thread waits on and for how long), **message passing** (a live graph: messages and pulses per second, worst round trip, red when a sender is blocked on its target), **application** (periods per second, worst response against the deadline, misses per second, values). |
 | **Undo** | Every change is a step: Undo/Redo (Ctrl+Z / Ctrl+Shift+Z) and a History list to jump back to any earlier state. |
 | **Learn** | Seven examples, each built around one QNX lesson: periodic task, client/server, priority inversion, CPU partitioning, rate-monotonic priorities, a vehicle ECU, and a deadlock. |
 
@@ -34,14 +37,14 @@ Measured with `scripts/qnx_check.py` on QNX 8.0 in QEMU/KVM (2 vCPUs). The simul
 
 | Example | What the simulator predicts | What QNX measured |
 |---|---|---|
-| 6 · Vehicle ECU, brake (1 ms, priority 90) | worst response 0.22 ms, 0 misses | 0.47 ms, 0 misses |
-| 6 · Vehicle ECU, steering (2 ms, priority 80) | 0.60 ms, 0 misses | 0.84 ms, 0 misses |
-| 6 · Vehicle ECU, ADAS (20 ms, priority 30) | 4.64 ms, 0 misses | 4.23 ms, 0 misses |
+| 6 · Vehicle ECU, brake (1 ms, priority 90) | worst response 0.22 ms, 0 misses | 0.25 ms, 0 misses in 5 s (3 in 41,000 periods over 40 s, from VM stalls) |
+| 6 · Vehicle ECU, steering (2 ms, priority 80) | 0.60 ms, 0 misses | 0.36 ms, 0 misses |
+| 6 · Vehicle ECU, ADAS (20 ms, priority 30) | 4.64 ms, 0 misses | 4.7–5.5 ms, 0 misses |
 | 2 · Client/server, control loop (1 ms) | 0.26 ms | 0.27 ms |
 | 3 · Priority inversion, inheritance OFF | controller never finishes a period | controller never finishes a period |
 | 3 · Priority inversion, inheritance ON | 0.83 ms | 1.15 ms |
 | 4 · CPU partitioning, loop moved to the free CPU | 0.51 ms | 1.48 ms |
-| 5 · Rate-monotonic (wrong order), fast task | 6.6 ms, 200 misses/s | 5.9–6.9 ms, 150–200 misses/s |
+| 5 · Rate-monotonic (wrong order), fast task | 6.64 ms, 200 misses/s | 6.60 ms, 167 misses/s |
 
 **Known difference:** for round-robin sharing at equal priority (example 4 before the fix), both agree on the worst case (8.5 ms vs 9.5 ms), but the simulator predicts many more misses than QNX shows. Trust the QNX column there.
 
@@ -80,7 +83,8 @@ Generated files are written to `work/<system>/`, ready to copy into your project
 | [`host/composer/codegen.py`](host/composer/codegen.py) | Generates QNX C++: `pthread_setschedparam(SCHED_FIFO/RR/OTHER)`, `ThreadCtl(_NTO_TCTL_RUNMASK)`, `ChannelCreate(_NTO_CHF_FIXED_PRIORITY …)`, `dispatch_create_channel` + `name_attach`, `name_open`, `timer_create` + `SIGEV_PULSE_INIT`, `MsgReceive`/`MsgReply`/`MsgError`, `MsgSend`, `MsgSendPulse`, `resmgr_attach` with `iofunc_read_verify`/`iofunc_write_verify`/`resmgr_msgget`; `on -T … -u …` start scripts; secpol rules (`type`, `allow_attach`, `self:ability`, `channel connect`, `priority:0-N`, `settypeid`); mkifs buildfile lines |
 | [`host/composer/validate.py`](host/composer/validate.py) | QNX-specific checks: priority 63 limit and the `priority` ability, `io-sock` at 21, priority inheritance and `_NTO_CHF_FIXED_PRIORITY`, `MsgSend` blocking chains and deadlock cycles, runmask validity |
 | [`runtime/qcs_runtime.h`](runtime/qcs_runtime.h) | Shared-memory statistics (`shm_open`, seqlock), `ClockCycles()` and `SYSPAGE_ENTRY(qtime)`, release times from `timer_gettime()` |
-| [`runtime/qcs_monitor.cpp`](runtime/qcs_monitor.cpp) | Reads `/dev/shmem/qcs_*` objects, serves them over TCP, stops components without SSH |
+| [`runtime/qcs_monitor.cpp`](runtime/qcs_monitor.cpp) | Reads `/dev/shmem/qcs_*` objects; per-thread state with `devctl(DCMD_PROC_TIDSTATUS)` on `/proc/<pid>/as`; per-CPU load from procnto's idle threads; RAM from the system page `asinfo` and the size of `/proc`; process and thread counts with `DCMD_PROC_INFO`; serves it over TCP; stops components without SSH |
+| [`host/static/runtime.js`](host/static/runtime.js) | The layered live view of the running system |
 | [`host/static/sim.js`](host/static/sim.js) | Models QNX scheduling: fixed priorities on several CPUs, runmasks, FIFO and round-robin (4 ms slice), pulse priority, `MsgSend` with and without priority inheritance |
 | [`scripts/build_image.sh`](scripts/build_image.sh), [`vm/run_vm.sh`](vm/run_vm.sh) | `mkqnximage` image and headless QEMU |
 | [`scripts/qnx_check.py`](scripts/qnx_check.py) | Runs examples on QNX and prints the measured numbers above |

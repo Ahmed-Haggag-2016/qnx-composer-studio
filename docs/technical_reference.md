@@ -70,14 +70,32 @@ JSON. Every field has a default (see [`host/composer/model.py`](../host/composer
 
 **Generated components** include [`runtime/qcs_runtime.h`](../runtime/qcs_runtime.h). It publishes statistics to `/qcs_<name>` (`shm_open`, single-writer seqlock) and offers `comp.log()`, `comp.set_value()` and `qcs::busy_us()`.
 
-How response times are measured: at each period, `timer_gettime()` gives the time to the next expiry, so the latest expiry was that minus the period. Counting expirations gives the backlog of queued pulses (QNX queues timer pulses rather than dropping them). Response = completion minus that release time. An earlier version used "first release plus n times the period", which drifted against the real clock tick and reported false misses at 1 kHz.
+Where the system data comes from (all in `qcs_monitor`, no SSH):
+
+| Data | Source |
+|---|---|
+| Per-CPU load | procnto (pid 1) has one idle thread per CPU at priority 0. Load = 1 − its CPU time (`sutime`) per wall time |
+| RAM | total: the `ram` entries in the system page's `asinfo`; free: the size of `/proc` (a QNX convention) |
+| Processes, threads | `/proc` entries; `DCMD_PROC_INFO` → `num_threads` |
+| Thread state | `devctl(fd, DCMD_PROC_TIDSTATUS)` on `/proc/<pid>/as`, for every tid: priority, policy, state, last CPU, `sutime`, `blocked.connect.pid` and `nsec_since_block` for SEND/REPLY |
+| Message traffic | each component counts its sends and pulses per peer (`PeerStat` in `qcs_runtime.h`) |
+
+How response times are measured: at each period, `timer_gettime()` gives the time to the next expiry, so the latest expiry was that minus the period. Counting expirations gives the backlog of queued pulses (QNX queues timer pulses rather than dropping them). Response = completion minus that release time. If k expirations happened since the previous period, the pulse being handled is the oldest of them (released k−1 periods before the latest); if none did, it was queued and released one period after the previous one. Each k ≥ 1 re-anchors on the kernel's expiry time, so a rounding glitch costs at most one sample. (Two earlier versions, "first release + n × period" and a running expiration count, drifted or got stuck after one VM stall and reported false misses.)
 
 **`qcs_monitor`** runs as root at priority 60. It maps every `/dev/shmem/qcs_*` object read-only, and remaps when an object is recreated (new inode, or its process is gone). It serves TCP 8090:
 
 | Command | Reply |
 |---|---|
-| `get` | `{"now", "cpus", "components":[{name, pid, alive, prio, ticks, misses, jit/resp/lat (now, max), state, peer, value, events[]…}]}` |
+| `get` | `{"now", "cpus", "system":{cpu_busy[], ram_total, ram_free, procs, threads, uptime_s, cycles_per_sec}, "components":[{name, pid, alive, prio, ticks, misses, jit/resp/lat (now, max), state, peer, value, peers[{to, kind, count, errors, lat_us, lat_max_us}], threads[{tid, prio, real_prio, policy, state, cpu, cpu_pct, blocked_pid, blocked_ms}], events[]…}]}` |
 | `stopall` | kills every known component; used before each run because a model's load can starve sshd |
+
+## 5b. Editing model
+
+- The component form edits a **draft** (a copy). Nothing is sent to the server, simulated or added to the undo history until **Save** (Ctrl+S); **Cancel** (Esc) drops it; **Preview** simulates the system with the draft applied, marked "PREVIEW" in the timeline, without saving. Leaving a component with unsaved changes asks whether to save.
+- A new component exists only as a draft until **Add to system**.
+- `label` is free text; `name` (the code name) is derived from it (`Body Control` → `body_control`) until you edit it yourself. Saving renames references in other components' sends.
+- System fields apply when you leave the field. The JSON editor applies on **Apply** (Ctrl+S).
+- Undo/redo work on saved steps; undoing with an unsaved draft asks first.
 
 ## 6. Server API
 

@@ -32,13 +32,14 @@
     <nav class="tabs" id="ltabs"><button data-t="form" class="on">Configure</button><button data-t="json">JSON (by hand)</button></nav>
     <div class="pane" id="p-form"></div>
     <div class="pane" id="p-json" hidden>
-      <div class="err" id="jsonerr"></div>
+      <div class="filebar"><button class="small primary" id="jsonapply" disabled title="Apply (Ctrl+S)">Apply</button>
+        <button class="small" id="jsonrevert">Revert</button><span class="err" id="jsonerr"></span></div>
       <textarea id="json" spellcheck="false"></textarea>
     </div>
   </section>
   <!-- 2. Simulator + checks -->
   <section class="col">
-    <nav class="tabs" id="mtabs"><button data-t="sim" class="on">Simulator</button><button data-t="checks">Checks <span id="ncheck"></span></button></nav>
+    <nav class="tabs" id="mtabs"><button data-t="sim" class="on">Simulator</button><button data-t="runtime">Runtime (live)</button><button data-t="checks">Checks <span id="ncheck"></span></button></nav>
     <div class="pane" id="p-sim">
       <div id="lesson"></div>
       <div class="simbar">
@@ -55,6 +56,7 @@
       <h2>Top findings</h2>
       <div class="findings" id="topfind"></div>
     </div>
+    <div class="pane" id="p-runtime" hidden></div>
     <div class="pane findings" id="p-checks" hidden></div>
   </section>
   <!-- 3. Generated code + QNX -->
@@ -79,6 +81,7 @@
   </section>
 </main>
 <script src="/sim.js"></script>
+<script src="/runtime.js"></script>
 <script src="/app.js"></script>
 </body>
 </html>

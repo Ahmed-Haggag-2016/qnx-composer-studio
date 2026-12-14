@@ -8,7 +8,8 @@ validator reports problems instead.
 {
   "system": {"name": "demo", "description": "...", "cpus": 2, "image": "develop"},
   "components": [{
-      "name": "brake",                    # process name, channel name, file name
+      "name": "brake",                    # code name: process, channel, file and type name
+      "label": "Brake",                   # display name, free text (e.g. "Body Control")
       "description": "",
       "priority": 50,                     # 1..254
       "policy": "FIFO",                   # FIFO | RR | OTHER
@@ -35,6 +36,7 @@ CODE_HOOKS = ("includes", "globals", "init", "tick", "message", "pulse", "write"
 
 DEFAULT_COMPONENT = {
     "name": "",
+    "label": "",
     "description": "",
     "priority": 10,
     "policy": "RR",
@@ -89,7 +91,8 @@ def normalize(model):
     out["system"]["name"] = safe_name(out["system"]["name"])
     for i, c in enumerate(m.get("components") or []):
         n = _merge(DEFAULT_COMPONENT, c)
-        n["name"] = str(n["name"] or f"c{i}")
+        n["label"] = str(n["label"] or "")
+        n["name"] = str(n["name"] or (safe_name(n["label"]) if n["label"] else f"c{i}"))
         n["priority"] = _int(n["priority"], 10)
         n["policy"] = str(n["policy"]).upper()
         n["cpus"] = [_int(x, 0) for x in (n["cpus"] or []) if str(x).strip() != ""]

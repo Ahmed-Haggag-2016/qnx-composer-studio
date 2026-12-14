@@ -316,7 +316,8 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         path, _, query = self.path.partition("?")
         static = {"/": ("index.html", "text/html"), "/app.js": ("app.js", "text/javascript"),
-                  "/sim.js": ("sim.js", "text/javascript"), "/style.css": ("style.css", "text/css")}
+                  "/sim.js": ("sim.js", "text/javascript"), "/runtime.js": ("runtime.js", "text/javascript"),
+                  "/style.css": ("style.css", "text/css")}
         if path in static:
             f, t = static[path]
             return self._send(200, (STATIC / f).read_bytes(), t + "; charset=utf-8")

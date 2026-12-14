@@ -99,6 +99,10 @@ Run on QNX to compare. (Here the simulator is more pessimistic than QNX about ho
 
 ---
 
+**See it live:** with the system running, open **Runtime (live)** in the middle column. In the *Message passing* layer, the controller → driver arrow is red and labelled BLOCKED; in *Threads*, `driver` runs at `50 ⇡ from 5` once inheritance is on, because it inherited the controller's priority. The *Hardware* layer shows both CPUs at 100% from the media load.
+
+---
+
 ## Step 5: A deadlock (3 min)
 
 Load **7 · Deadlock**. `alpha` and `beta` each send to the other with `MsgSend`. The checker reports `deadlock: alpha → beta → alpha` before you build anything, and the timeline shows both blocked.
@@ -107,15 +111,17 @@ In `beta`'s **sends**, change **MsgSend** to **pulse**. A pulse never waits, so 
 
 ---
 
-## Step 6: Write code by hand, and undo (6 min)
+## Step 6: Add a component, write code by hand, and undo (6 min)
 
-Load **2 · Client and server**. Select `filter`. In **custom C++ code**, the `on_message` box already sets `reply.value`. Add:
+Load **2 · Client and server**. Press **+ New component** and type `Body Control` as its name. The code name becomes `body_control`, and nothing else changes while you type. Give it priority 15 and a 20 ms period, press **Preview** to see it in the timeline, then **Add to system**.
+
+Select `filter`. In **custom C++ code**, the `on_message` box already sets `reply.value`. Add:
 
 ```cpp
 if (msg.seq % 1000 == 0) comp.log(0, "served %u requests", msg.seq);
 ```
 
-It appears in `filter.cpp` at once. Now edit `control.cpp` directly in the **Generated code** panel. For example, in `on_tick`:
+Press **Save**: it appears in `filter.cpp`. Now edit `control.cpp` directly in the **Generated code** panel. For example, in `on_tick`:
 
 ```cpp
 if (tick % 2000 == 0) comp.log(1, "hand-written line, tick %llu", (unsigned long long)tick);

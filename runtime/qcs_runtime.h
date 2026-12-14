@@ -93,6 +93,15 @@ struct SeqBox {
 
 enum State : uint32_t { kIdle = 0, kWorking, kSending, kReplying, kStarting };
 
+inline constexpr int kMaxPeers = 6;
+struct PeerStat {      // traffic to one other component
+    char name[24];
+    uint32_t kind;     // 0 MsgSend, 1 pulse
+    uint32_t errors;
+    uint64_t count;
+    float lat_us, lat_max_us;  // MsgSend round trip
+};
+
 struct Stats {
     int32_t pid, prio, policy;
     uint32_t runmask;
@@ -104,6 +113,7 @@ struct Stats {
     float lat_us, lat_max_us;              // MsgSend round trip
     uint32_t state;                        // State
     char peer[32];                         // whom we're sending to (kSending)
+    PeerStat peers[kMaxPeers];
     double value;                          // free for custom code (set_value)
     char value_label[24];
     uint64_t t_ms;
@@ -180,16 +190,21 @@ public:
             const double rem = (static_cast<double>(its.it_value.tv_sec) * 1e9 + its.it_value.tv_nsec) *
                                static_cast<double>(cps()) / 1e9;
             const double latest = static_cast<double>(now) + rem - period_cyc_;
-            if (!have_latest_) {
-                expirations_ = 1;
-            } else {
+            // k = timer expirations since the previous period started.
+            //   k >= 1: we're handling the oldest of them, released (k-1) periods before the latest.
+            //   k == 0: no new expiry, so this pulse was queued: one period after the previous one.
+            // Every k >= 1 re-anchors on the kernel's own expiry time, so a rounding glitch
+            // costs at most one wrong sample instead of shifting every later one.
+            double rel = latest;
+            if (have_latest_) {
                 const double k = std::round((latest - prev_latest_) / period_cyc_);
-                if (k > 0) expirations_ += static_cast<uint64_t>(k);
+                rel = k <= 0 ? prev_release_ + period_cyc_ : latest - (k - 1) * period_cyc_;
             }
+            rel = std::min(rel, static_cast<double>(now));
             prev_latest_ = latest;
+            prev_release_ = rel;
             have_latest_ = true;
-            const double backlog = expirations_ > st_.ticks + 1 ? static_cast<double>(expirations_ - st_.ticks - 1) : 0.0;
-            release_ = static_cast<uint64_t>(std::max(0.0, latest - backlog * period_cyc_));
+            release_ = static_cast<uint64_t>(std::max(0.0, rel));
         } else {
             if (!first_) first_ = now;
             release_ = first_ + static_cast<uint64_t>(static_cast<double>(st_.ticks) * period_cyc_);
@@ -233,17 +248,27 @@ public:
         const double lat = cycles_to_us(ClockCycles() - t0);
         st_.state = kWorking;
         st_.peer[0] = 0;
+        PeerStat *ps = peer_stat(peer_name_or(peer), 0);
         if (rc == -1) {
             st_.send_errors++;
+            if (ps) ps->errors++;
             return -1;
         }
         st_.msgs_out++;
         st_.lat_us = static_cast<float>(lat);
         st_.lat_max_us = std::max(st_.lat_max_us, st_.lat_us);
+        if (ps) {
+            ps->count++;
+            ps->lat_us = static_cast<float>(lat);
+            ps->lat_max_us = std::max(ps->lat_max_us, ps->lat_us);
+        }
         if (reply) *reply = r;
         return 0;
     }
-    void sent_pulse() { st_.pulses_out++; }
+    void sent_pulse(const char *to = nullptr) {
+        st_.pulses_out++;
+        if (PeerStat *ps = to ? peer_stat(to, 1) : nullptr) ps->count++;
+    }
     void got_message() { st_.msgs_in++; st_.state = kReplying; }
     void replied() { st_.state = kIdle; publish(); }
     void got_pulse() { st_.pulses_in++; publish(); }
@@ -279,6 +304,18 @@ public:
     uint64_t ticks() const { return st_.ticks; }
 
 private:
+    static const char *peer_name_or(const char *p) { return p ? p : "?"; }
+    PeerStat *peer_stat(const char *name, uint32_t kind) {
+        for (PeerStat &p : st_.peers) {
+            if (p.name[0] == 0) {
+                std::snprintf(p.name, sizeof p.name, "%s", name);
+                p.kind = kind;
+                return &p;
+            }
+            if (std::strcmp(p.name, name) == 0 && p.kind == kind) return &p;
+        }
+        return nullptr;
+    }
     char name_[32]{};
     Shm *shm_ = nullptr;
     Stats st_{};
@@ -286,8 +323,7 @@ private:
     uint64_t first_ = 0, release_ = 0, win_start_ = 0;
     timer_t tid_{};
     bool has_tid_ = false, have_latest_ = false;
-    double prev_latest_ = 0;
-    uint64_t expirations_ = 0;
+    double prev_latest_ = 0, prev_release_ = 0;
     float win_ = 0;
     uint32_t seq_ = 0;
 };

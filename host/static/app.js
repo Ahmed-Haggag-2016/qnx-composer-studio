@@ -9,7 +9,7 @@ const COLORS = ["#a371f7", "#3fb950", "#58a6ff", "#f778ba", "#d29922", "#39c5cf"
 const colorOf = i => COLORS[i % COLORS.length];
 const fmtUs = v => v >= 10000 ? (v / 1000).toFixed(1) + " ms" : v >= 1000 ? (v / 1000).toFixed(2) + " ms" : Math.round(v) + " µs";
 
-const NEW_COMPONENT = name => ({name, priority: 10, policy: "RR", cpus: [], timer: {period_us: 10000, work_us: 500, deadline_us: 0},
+const NEW_COMPONENT = name => ({name, label: "", priority: 10, policy: "RR", cpus: [], timer: {period_us: 10000, work_us: 500, deadline_us: 0},
   server: {enabled: false, reply_work_us: 0, priority_inheritance: true}, resmgr: {path: "", priority: 0}, sends: [],
   load: {threads: 0, priority: 10, duty_pct: 100}, code: {}});
 
@@ -41,6 +41,8 @@ function commit(label, key = null) {
 }
 function goto(i) {
   if (i < 0 || i >= hist.length) return;
+  if (draft && draft.dirty && !confirm("Undo discards your unsaved changes to this component. Continue?")) return;
+  draft = null;
   hpos = i;
   model = JSON.parse(hist[i].json);
   selected = Math.min(selected, Math.max(0, model.components.length - 1));
@@ -63,22 +65,22 @@ function afterChange(rebuildForm) {
   renderHistory();
   if (rebuildForm) renderForm();
   renderCompList();
-  if (document.activeElement !== $("json")) $("json").value = JSON.stringify(model, null, 2);
+  if (document.activeElement !== $("json") && $("jsonapply").disabled) $("json").value = JSON.stringify(model, null, 2);
   clearTimeout(checkTimer);
   checkTimer = setTimeout(runCheck, 120);
 }
 
-async function runCheck() {
+let previewing = false;
+async function runCheck(m = model, preview = false) {
   const my = ++checkSeq;
   let r;
   try {
     r = await (await fetch("/api/check", {method: "POST", headers: {"Content-Type": "application/json"},
-                                          body: JSON.stringify({model})})).json();
+                                          body: JSON.stringify({model: m})})).json();
   } catch (e) { $("checkpill").textContent = "studio server not reachable"; return; }
   if (my !== checkSeq) return;  // a newer change is already on its way
-  const first = !checked;
   checked = r;
-  if (first) renderForm();
+  previewing = preview;
   const t0 = performance.now();
   sim = SIM.simulate(r.model, 200);
   const ms = performance.now() - t0;
@@ -96,20 +98,108 @@ function set(obj, path, v) {
   o[last] = v;
 }
 
+// ---- component editor: changes are held in a draft until Save -----------------
+// draft = {index: position in model.components, or -1 for a new component,
+//          comp: the copy being edited, dirty: unsaved changes, nameTouched}
+let draft = null;
+
+// "Body Control" -> "body_control": the code name used for the process, channel,
+// file and security type. QNX names can't contain spaces.
+function slug(label) {
+  let s = String(label).toLowerCase().normalize("NFKD").replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "");
+  if (!s) s = "component";
+  if (!/^[a-z]/.test(s)) s = "c_" + s;
+  return s.slice(0, 24);
+}
+const labelOf = c => c.label || c.name;
+
+function openDraft(index) {
+  const src = index >= 0 ? model.components[index] : null;
+  draft = {index, comp: JSON.parse(JSON.stringify(src || {})), dirty: false, nameTouched: !!src};
+}
+function draftDirty(v = true) {
+  draft.dirty = v;
+  const bar = $("draftbar");
+  if (bar) bar.innerHTML = draftBarHtml();
+  bindDraftBar();
+  renderCompList();
+}
+// Ask before throwing away unsaved edits. Returns false to stay.
+function leaveDraft() {
+  if (!draft || !draft.dirty) return true;
+  if (confirm(`Save your changes to “${labelOf(draft.comp)}”?\n\nOK = save, Cancel = discard`)) return saveDraft();
+  draft.dirty = false;
+  return true;
+}
+function uniqueName(base, skip) {
+  let n = base, k = 2;
+  while (model.components.some((x, i) => i !== skip && x.name === n)) n = `${base.slice(0, 21)}_${k++}`;
+  return n;
+}
+function saveDraft() {
+  const c = draft.comp;
+  if (!c.label && !c.name) { alert("Give the component a name first."); return false; }
+  c.name = uniqueName(c.name || slug(c.label), draft.index);
+  if (draft.index >= 0) {
+    const old = model.components[draft.index].name;
+    model.components[draft.index] = c;
+    if (old !== c.name) for (const o of model.components) for (const sd of o.sends || []) if (sd.to === old) sd.to = c.name;
+    selected = draft.index;
+    commit(`save ${labelOf(c)}`);
+  } else {
+    model.components.push(c);
+    selected = model.components.length - 1;
+    commit(`add ${labelOf(c)}`);
+  }
+  openDraft(selected);
+  renderForm();
+  return true;
+}
+function cancelDraft() {
+  if (draft.index < 0) selected = Math.max(0, Math.min(selected, model.components.length - 1));
+  openDraft(draft.index >= 0 ? draft.index : (model.components.length ? selected : -1));
+  if (!model.components.length) draft = null;
+  renderForm();
+  afterChange(false);  // drop any preview
+}
+// Show the draft in the simulator and checks without saving it.
+function previewDraft() {
+  const m = JSON.parse(JSON.stringify(model));
+  const c = JSON.parse(JSON.stringify(draft.comp));
+  c.name = c.name || slug(c.label || "new");
+  if (draft.index >= 0) m.components[draft.index] = c; else m.components.push(c);
+  runCheck(m, true);
+}
+function draftBarHtml() {
+  const isNew = draft.index < 0;
+  const state = draft.dirty || isNew ? `<span class="unsaved">● ${isNew ? "new component, not added yet" : "unsaved changes"}</span>`
+                                      : `<span class="saved">saved</span>`;
+  return `${state}<span style="flex:1"></span>
+    <button class="small" id="dpreview" title="Simulate with these changes, without saving"${draft.dirty || isNew ? "" : " disabled"}>Preview</button>
+    <button class="small" id="dcancel"${draft.dirty || isNew ? "" : " disabled"}>Cancel</button>
+    <button class="small primary" id="dsave" title="Save (Ctrl+S)"${draft.dirty || isNew ? "" : " disabled"}>${isNew ? "Add to system" : "Save"}</button>`;
+}
+function bindDraftBar() {
+  if ($("dsave")) $("dsave").onclick = saveDraft;
+  if ($("dcancel")) $("dcancel").onclick = cancelDraft;
+  if ($("dpreview")) $("dpreview").onclick = previewDraft;
+}
+
 function field(label, path, type, opts = {}) {
-  const c = model.components[selected];
-  // Show the default when the model doesn't set the field (the checked, normalised model has it).
-  const nc = checked && checked.model.components[selected];
-  const norm = nc && nc.name === c.name ? nc : null;  // only if the check is for this model
+  const c = draft.comp;
+  // Show the default when the component doesn't set the field.
   let v = get(c, path);
-  if (v === undefined && norm) v = get(norm, path);
+  if (v === undefined) v = get(DEFAULTS, path);
   const id = "f_" + path.replace(/\./g, "_");
   let input;
   if (type === "select") input = `<select id="${id}" data-p="${path}">${opts.options.map(o => `<option${o === v ? " selected" : ""}>${o}</option>`).join("")}</select>`;
   else if (type === "check") input = `<input type="checkbox" id="${id}" data-p="${path}" data-type="check"${v ? " checked" : ""}>`;
-  else input = `<input type="${type}" id="${id}" data-p="${path}" data-type="${type}" value="${esc(v ?? "")}"${opts.min != null ? ` min="${opts.min}"` : ""}${opts.max != null ? ` max="${opts.max}"` : ""}${opts.step ? ` step="${opts.step}"` : ""}>`;
-  return `<div class="row"><label for="${id}">${label}</label>${input}${opts.hint ? `<span class="hint">${opts.hint}</span>` : ""}</div>`;
+  else input = `<input type="${type}" id="${id}" data-p="${path}" data-type="${type}" value="${esc(v ?? "")}"${opts.min != null ? ` min="${opts.min}"` : ""}${opts.max != null ? ` max="${opts.max}"` : ""}${opts.step ? ` step="${opts.step}"` : ""}${opts.placeholder ? ` placeholder="${esc(opts.placeholder)}"` : ""}>`;
+  return `<div class="row"><label for="${id}">${label}</label>${input}${opts.hint ? `<span class="hint" id="${id}_hint">${esc(opts.hint)}</span>` : ""}</div>`;
 }
+const DEFAULTS = {priority: 10, policy: "RR", cpus: [], user: 0, security_type: "", description: "",
+  timer: {period_us: 0, work_us: 0, deadline_us: 0}, server: {enabled: false, reply_work_us: 0, priority_inheritance: true},
+  resmgr: {path: "", priority: 0}, load: {threads: 0, priority: 10, duty_pct: 100}};
 
 const HOOKS = [
   ["tick", "on_tick(uint64_t tick): every period, after the period's work"],
@@ -124,18 +214,23 @@ const HOOKS = [
 function renderForm() {
   const p = $("p-form");
   const s = model.system;
+  if (!draft && model.components.length) openDraft(Math.min(selected, model.components.length - 1));
+  if (draft && draft.index >= model.components.length) openDraft(model.components.length ? model.components.length - 1 : -1);
   let h = `<h2>System</h2>
-    <div class="row"><label>name</label><input type="text" data-sys="name" value="${esc(s.name || "")}"></div>
+    <div class="row"><label>name</label><input type="text" data-sys="name" value="${esc(s.name || "")}"><span class="hint">applied when you leave the field</span></div>
     <div class="row"><label>CPUs</label><input type="number" data-sys="cpus" min="1" max="8" value="${s.cpus || 2}"><span class="hint">the QEMU VM has 2</span></div>
     <h2>Components</h2><div class="comp-list" id="complist"></div>
-    <div class="row"><button class="small" id="addc">+ Add</button><button class="small" id="dupc">Duplicate</button>
+    <div class="row"><button class="small" id="addc">+ New component</button><button class="small" id="dupc">Duplicate</button>
       <button class="small" id="upc">↑</button><button class="small" id="downc">↓</button><button class="small danger" id="delc">Delete</button></div>`;
-  const c = model.components[selected];
-  if (c) {
+  if (draft) {
+    const c = draft.comp;
     const ncpu = s.cpus || 2;
-    const others = model.components.filter((_, i) => i !== selected).map(x => x.name);
-    h += `<fieldset><legend>${esc(c.name)} · scheduling</legend>
-      ${field("name", "name", "text")}
+    const others = model.components.filter((_, i) => i !== draft.index);
+    h += `<div class="draftbar" id="draftbar">${draftBarHtml()}</div>
+    <fieldset><legend>${esc(labelOf(c) || "new component")} · identity and scheduling</legend>
+      <div class="row"><label for="f_label">name</label><input type="text" id="f_label" data-label value="${esc(c.label ?? c.name ?? "")}" placeholder="e.g. Body Control"></div>
+      <div class="row"><label for="f_name">code name</label><input type="text" id="f_name" data-codename value="${esc(c.name || "")}" placeholder="from the name">
+        <span class="hint">process, channel and file name</span></div>
       ${field("description", "description", "text")}
       ${field("priority", "priority", "number", {min: 1, max: 254, hint: "1–254 · >63 needs the priority ability"})}
       ${field("policy", "policy", "select", {options: ["FIFO", "RR", "OTHER"]})}
@@ -143,7 +238,7 @@ function renderForm() {
         `<label style="width:auto"><input type="checkbox" data-cpu="${k}"${(c.cpus || []).includes(k) ? " checked" : ""}> ${k}</label>`).join(" ")}
         <span class="hint">none = any CPU</span></div>
       ${field("user (uid)", "user", "number", {min: 0, hint: "0 = automatic (301, 302, …)"})}
-      ${field("security type", "security_type", "text", {hint: "empty = qcs_<name>_t"})}
+      ${field("security type", "security_type", "text", {hint: "empty = qcs_<code name>_t"})}
     </fieldset>
     <fieldset><legend>timer · periodic work</legend>
       ${field("period (µs)", "timer.period_us", "number", {min: 0, step: 100, hint: "0 = no timer"})}
@@ -157,14 +252,14 @@ function renderForm() {
     </fieldset>
     <fieldset><legend>sends (every N periods)</legend>
       ${(c.sends || []).map((sd, i) => `<div class="send">
-        <select data-send="${i}" data-k="to">${others.concat(others.includes(sd.to) ? [] : [sd.to]).map(o => `<option${o === sd.to ? " selected" : ""}>${esc(o)}</option>`).join("")}</select>
+        <select data-send="${i}" data-k="to">${others.map(o => `<option value="${esc(o.name)}"${o.name === sd.to ? " selected" : ""}>${esc(labelOf(o))}</option>`).join("")}${others.some(o => o.name === sd.to) ? "" : `<option selected>${esc(sd.to)}</option>`}</select>
         <select data-send="${i}" data-k="kind"><option value="send"${sd.kind !== "pulse" ? " selected" : ""}>MsgSend</option><option value="pulse"${sd.kind === "pulse" ? " selected" : ""}>pulse</option></select>
         <input type="number" min="1" data-send="${i}" data-k="every" value="${sd.every || 1}" title="every N periods">
         <button class="small" data-delsend="${i}" title="remove">×</button></div>`).join("")}
       <button class="small" id="addsend"${others.length ? "" : " disabled"}>+ Add send</button>
     </fieldset>
     <fieldset><legend>resource manager (resmgr_attach)</legend>
-      ${field("path", "resmgr.path", "text", {hint: "e.g. /dev/actuator · empty = none"})}
+      ${field("path", "resmgr.path", "text", {hint: "e.g. /dev/body · empty = none"})}
       ${field("thread priority", "resmgr.priority", "number", {min: 0, hint: "0 = component's"})}
     </fieldset>
     <fieldset><legend>CPU load threads</legend>
@@ -172,13 +267,14 @@ function renderForm() {
       ${field("priority", "load.priority", "number", {min: 1, max: 254, hint: "keep below 21 (io-sock)"})}
       ${field("busy %", "load.duty_pct", "number", {min: 1, max: 100})}
     </fieldset>
-    <fieldset><legend>custom C++ code (pasted into ${esc(c.name)}.cpp)</legend>
+    <fieldset><legend>custom C++ code</legend>
       <div class="codehint">Available: <code>comp.log(level, fmt, ...)</code>, <code>comp.set_value(v, "label")</code>, <code>comp.value()</code>, <code>qcs::busy_us(us)</code></div>
       ${HOOKS.map(([k, d]) => `<div class="codehint">${d}</div><textarea class="code" spellcheck="false" data-code="${k}">${esc((c.code || {})[k] || "")}</textarea>`).join("")}
     </fieldset>
     <fieldset><legend>extra policy abilities</legend>
       <div class="row"><label>abilities</label><input type="text" data-abil value="${esc((c.abilities || []).join(", "))}"><span class="hint">comma separated</span></div>
-    </fieldset>`;
+    </fieldset>
+    <div class="draftbar" id="draftbar2"><span style="flex:1"></span><button class="small primary" id="dsave2">${draft.index < 0 ? "Add to system" : "Save"}</button></div>`;
   } else {
     h += `<p style="color:var(--dim)">No components yet. Add one, or load an example.</p>`;
   }
@@ -190,123 +286,174 @@ function renderForm() {
 function renderCompList() {
   const el = $("complist");
   if (!el) return;
-  el.innerHTML = model.components.map((c, i) => {
+  const items = model.components.map((c, i) => ({c, i}));
+  if (draft && draft.index < 0) items.push({c: draft.comp, i: -1});
+  el.innerHTML = items.map(({c, i}) => {
     const t = c.timer || {};
     const meta = [`${c.priority ?? 10}${(c.policy || "RR")[0].toLowerCase()}`, t.period_us ? `${t.period_us / 1000} ms` : "",
                   c.server && c.server.enabled ? "server" : "", c.load && c.load.threads ? `load×${c.load.threads}` : ""].filter(Boolean).join(" · ");
-    return `<div class="item${i === selected ? " on" : ""}" data-i="${i}"><span class="swatch" style="background:${colorOf(i)}"></span>${esc(c.name)}<span class="meta">${meta}</span></div>`;
+    const on = draft && draft.index === i;
+    const mark = on && (draft.dirty || i < 0) ? `<span class="unsaved" title="unsaved">●</span>` : "";
+    const name = on ? labelOf(draft.comp) || "new component" : labelOf(c);
+    return `<div class="item${on ? " on" : ""}" data-i="${i}"><span class="swatch" style="background:${i < 0 ? "#8b949e" : colorOf(i)}"></span>${esc(name)}${mark}<span class="meta">${i < 0 ? "new" : meta}</span></div>`;
   }).join("");
-  el.querySelectorAll(".item").forEach(d => d.onclick = () => { selected = +d.dataset.i; renderForm(); renderSim(); });
+  el.querySelectorAll(".item").forEach(d => d.onclick = () => {
+    const i = +d.dataset.i;
+    if (draft && i === draft.index) return;
+    if (i < 0 || !leaveDraft()) return;
+    selected = i;
+    openDraft(i);
+    renderForm();
+    renderSim();
+  });
 }
 
 function bindForm() {
   const p = $("p-form");
-  const c = () => model.components[selected];
-  p.querySelectorAll("[data-sys]").forEach(inp => inp.oninput = () => {
+  const c = () => draft.comp;
+  // System fields change the whole system: applied when you leave the field.
+  p.querySelectorAll("[data-sys]").forEach(inp => inp.onchange = () => {
     const k = inp.dataset.sys;
     model.system[k] = k === "cpus" ? Math.max(1, +inp.value || 1) : inp.value;
-    commit(`system ${k} → ${inp.value}`, "sys." + k);
+    commit(`system ${k} → ${inp.value}`);
     if (k === "cpus") renderForm();
   });
+  if (!draft) { bindListButtons(); return; }
+  bindDraftBar();
+  if ($("dsave2")) $("dsave2").onclick = saveDraft;
+  const lab = $("f_label"), code = $("f_name");
+  lab.oninput = () => {
+    c().label = lab.value;
+    if (!draft.nameTouched || draft.index < 0 && !code.dataset.touched) { c().name = slug(lab.value); code.value = c().name; }
+    p.querySelector("legend").textContent = `${lab.value || "new component"} · identity and scheduling`;
+    draftDirty();
+  };
+  code.oninput = () => {
+    code.dataset.touched = "1";
+    draft.nameTouched = true;
+    c().name = code.value;
+    draftDirty();
+  };
+  code.onchange = () => { c().name = slug(code.value); code.value = c().name; };
   p.querySelectorAll("[data-p]").forEach(inp => {
     const path = inp.dataset.p, type = inp.dataset.type;
     const ev = type === "check" || inp.tagName === "SELECT" ? "onchange" : "oninput";
     inp[ev] = () => {
       const v = type === "check" ? inp.checked : type === "number" ? (inp.value === "" ? 0 : +inp.value) : inp.value;
-      const old = c().name;
       set(c(), path, v);
-      if (path === "name") for (const o of model.components) for (const s of o.sends || []) if (s.to === old) s.to = v;
-      commit(`${c().name}: ${path.replace("_us", "").replace(".", " ")} → ${v}`, `${selected}.${path}`);
-      if (path === "name") renderForm();
+      draftDirty();
     };
   });
   p.querySelectorAll("[data-cpu]").forEach(cb => cb.onchange = () => {
     const k = +cb.dataset.cpu, cur = new Set(c().cpus || []);
     cb.checked ? cur.add(k) : cur.delete(k);
     c().cpus = [...cur].sort();
-    commit(`${c().name}: CPUs → ${c().cpus.length ? c().cpus.join(",") : "any"}`);
+    draftDirty();
   });
   p.querySelectorAll("[data-send]").forEach(inp => {
     const ev = inp.tagName === "SELECT" ? "onchange" : "oninput";
     inp[ev] = () => {
-      const s = c().sends[+inp.dataset.send], k = inp.dataset.k;
-      s[k] = k === "every" ? Math.max(1, +inp.value || 1) : inp.value;
-      commit(`${c().name}: send ${k} → ${s[k]}`, `${selected}.send.${inp.dataset.send}.${k}`);
+      const sd = c().sends[+inp.dataset.send], k = inp.dataset.k;
+      sd[k] = k === "every" ? Math.max(1, +inp.value || 1) : inp.value;
+      draftDirty();
     };
   });
   p.querySelectorAll("[data-delsend]").forEach(b => b.onclick = () => {
-    const s = c().sends.splice(+b.dataset.delsend, 1)[0];
-    commit(`${c().name}: remove send to ${s.to}`);
+    c().sends.splice(+b.dataset.delsend, 1);
+    draft.dirty = true;
     renderForm();
   });
   const addsend = $("addsend");
   if (addsend) addsend.onclick = () => {
-    const target = model.components.find((_, i) => i !== selected);
+    const target = model.components.find((_, i) => i !== draft.index);
     (c().sends = c().sends || []).push({to: target.name, kind: "send", every: 1});
-    commit(`${c().name}: add send to ${target.name}`);
+    draft.dirty = true;
     renderForm();
   };
   p.querySelectorAll("[data-code]").forEach(ta => ta.oninput = () => {
     (c().code = c().code || {})[ta.dataset.code] = ta.value;
-    commit(`${c().name}: edit ${ta.dataset.code} code`, `${selected}.code.${ta.dataset.code}`);
+    draftDirty();
   });
   const ab = p.querySelector("[data-abil]");
   if (ab) ab.oninput = () => {
     c().abilities = ab.value.split(",").map(x => x.trim()).filter(Boolean);
-    commit(`${c().name}: abilities → ${ab.value}`, `${selected}.abil`);
+    draftDirty();
   };
+  bindListButtons();
+}
+
+function bindListButtons() {
   $("addc").onclick = () => {
-    let n = 1;
-    while (model.components.some(x => x.name === `task${n}`)) n++;
-    model.components.push(NEW_COMPONENT(`task${n}`));
-    selected = model.components.length - 1;
-    commit(`add component task${n}`);
+    if (!leaveDraft()) return;
+    draft = {index: -1, comp: {label: "", name: "", priority: 10, policy: "RR", cpus: [],
+             timer: {period_us: 10000, work_us: 500, deadline_us: 0}, sends: [], code: {}}, dirty: true, nameTouched: false};
     renderForm();
+    $("f_label").focus();
   };
   $("dupc").onclick = () => {
-    if (!c()) return;
-    const d = JSON.parse(JSON.stringify(c()));
-    let n = 2;
-    while (model.components.some(x => x.name === `${c().name}${n}`)) n++;
-    d.name = `${c().name}${n}`;
-    model.components.splice(selected + 1, 0, d);
-    selected++;
-    commit(`duplicate as ${d.name}`);
+    if (!draft || draft.index < 0 || !leaveDraft()) return;
+    const d = JSON.parse(JSON.stringify(model.components[draft.index]));
+    d.label = labelOf(d) + " copy";
+    d.name = uniqueName(slug(d.label), -1);
+    model.components.splice(draft.index + 1, 0, d);
+    selected = draft.index + 1;
+    commit(`duplicate as ${d.label}`);
+    openDraft(selected);
     renderForm();
   };
   $("delc").onclick = () => {
-    if (!c()) return;
-    const n = c().name;
-    model.components.splice(selected, 1);
-    for (const o of model.components) o.sends = (o.sends || []).filter(s => s.to !== n);
-    selected = Math.max(0, selected - 1);
-    commit(`delete ${n}`);
+    if (!draft) return;
+    if (draft.index < 0) { cancelDraft(); return; }
+    const c = model.components[draft.index];
+    if (!confirm(`Delete “${labelOf(c)}”? (You can undo this.)`)) return;
+    model.components.splice(draft.index, 1);
+    for (const o of model.components) o.sends = (o.sends || []).filter(sd => sd.to !== c.name);
+    selected = Math.max(0, draft.index - 1);
+    commit(`delete ${labelOf(c)}`);
+    draft = null;
     renderForm();
   };
   $("upc").onclick = () => move(-1);
   $("downc").onclick = () => move(1);
 }
 function move(d) {
-  const j = selected + d;
+  if (!draft || draft.index < 0 || !leaveDraft()) return;
+  const i = draft.index, j = i + d;
   if (j < 0 || j >= model.components.length) return;
-  [model.components[selected], model.components[j]] = [model.components[j], model.components[selected]];
+  [model.components[i], model.components[j]] = [model.components[j], model.components[i]];
   selected = j;
-  commit(`move ${model.components[j].name} ${d < 0 ? "up" : "down"}`);
+  commit(`move ${labelOf(model.components[j])} ${d < 0 ? "up" : "down"}`);
+  openDraft(j);
   renderForm();
 }
 
-// JSON editor: any valid JSON is applied immediately.
+// JSON editor: edit freely, then Apply (or Ctrl+S). Nothing changes until then.
 $("json").oninput = () => {
   try {
     const m = JSON.parse($("json").value);
     if (!m || !Array.isArray(m.components)) throw new Error("needs a \"components\" array");
-    model = m;
-    $("jsonerr").textContent = "";
-    selected = Math.min(selected, Math.max(0, model.components.length - 1));
-    commit("edit JSON by hand", "json");
-  } catch (e) { $("jsonerr").textContent = "Not applied: " + e.message; }
+    $("jsonerr").innerHTML = `<span style="color:var(--warn)">● edited, not applied</span>`;
+    $("jsonapply").disabled = false;
+  } catch (e) {
+    $("jsonerr").textContent = "Invalid: " + e.message;
+    $("jsonapply").disabled = true;
+  }
 };
-$("json").onblur = () => { $("json").value = JSON.stringify(model, null, 2); renderForm(); };
+function applyJson() {
+  try {
+    const m = JSON.parse($("json").value);
+    if (!m || !Array.isArray(m.components)) throw new Error("needs a \"components\" array");
+    model = m;
+    selected = Math.min(selected, Math.max(0, model.components.length - 1));
+    draft = null;
+    commit("edit JSON by hand");
+    renderForm();
+    $("jsonerr").textContent = "applied";
+    $("jsonapply").disabled = true;
+  } catch (e) { $("jsonerr").textContent = "Not applied: " + e.message; }
+}
+$("jsonapply").onclick = applyJson;
+$("jsonrevert").onclick = () => { $("json").value = JSON.stringify(model, null, 2); $("jsonerr").textContent = ""; $("jsonapply").disabled = true; };
 
 // ---- checks -------------------------------------------------------------------
 function findingHtml(f) {
@@ -332,7 +479,7 @@ function renderChecks() {
 }
 
 // ---- simulator view -------------------------------------------------------------
-let live = null, livePrev = null, liveRates = {}, liveNames = [];
+let live = null, livePrev = null, liveRates = {}, liveNames = [], lastSystem = "";
 function renderSim(ms) {
   if (!sim || !checked) return;
   const comps = checked.model.components;
@@ -355,7 +502,7 @@ function renderSim(ms) {
     const y = top + i * laneH;
     g.fillStyle = i === selected ? "#e6edf3" : "#c9d1d9";
     g.font = (i === selected ? "bold " : "") + "11px system-ui";
-    g.fillText(c.name.slice(0, 14), 6, y + 13);
+    g.fillText(labelOf(c).slice(0, 15), 6, y + 13);
     g.fillStyle = colorOf(i); g.fillRect(labelW - 10, y + 4, 4, laneH - 8);
     for (const s of sim.lanes[i]) {
       if (s.start > winUs) break;
@@ -378,6 +525,7 @@ function renderSim(ms) {
       g.fillRect(x(s.start), y + 2, Math.max(1, x(Math.min(s.end, winUs)) - x(s.start)), cpuH - 4);
     }
   }
+  if (previewing) { g.fillStyle = "#d29922"; g.font = "bold 12px system-ui"; g.fillText("PREVIEW of unsaved changes", W - 200, H - 6); }
   const misses = sim.stats.reduce((a, s) => a + s.misses, 0);
   $("simstat").innerHTML = `simulated <b>200 ms</b> in <b>${ms ? ms.toFixed(0) : "–"} ms</b> · deadline misses: <b style="color:${misses ? "var(--bad)" : "var(--ok)"}">${misses}</b>`;
   renderSimTable();
@@ -396,7 +544,7 @@ function renderSimTable() {
   comps.forEach((c, i) => {
     const s = sim.stats[i], r = realBy[c.name];
     const per = c.timer.period_us;
-    h += `<tr class="${i === selected ? "sel" : ""}"><td><span style="color:${colorOf(i)}">■</span> ${esc(c.name)}</td><td>${c.priority}${c.policy[0].toLowerCase()}</td>
+    h += `<tr class="${i === selected ? "sel" : ""}"><td><span style="color:${colorOf(i)}">■</span> ${esc(labelOf(c))}</td><td>${c.priority}${c.policy[0].toLowerCase()}</td>
       <td>${per ? fmtUs(per) : "–"}</td>
       <td class="${per ? cls(s.respMax > s.deadline, s.respMax <= s.deadline) : ""}">${per ? (s.done ? fmtUs(s.respMax) : "never ran") : "–"}</td>
       <td>${per ? fmtUs(s.deadline) : "–"}</td>
@@ -477,6 +625,7 @@ async function pollJob() {
     $("run").disabled = j.state === "running" || (checked && checked.findings.some(f => f.level === "error"));
     lastJobState = j.state;
     liveNames = j.names || [];
+    lastSystem = j.system || "";
   } catch (e) { /* server restarting */ }
 }
 async function pollLive() {
@@ -496,6 +645,8 @@ async function pollLive() {
       livePrev = {t: now, by: Object.fromEntries(d.components.map(r => [r.name, r]))};
     }
     live = d;
+    if (d.system) { d.system_name = lastSystem; RT.update(d, performance.now()); }
+    if (!$("p-runtime").hidden) RT.render(d, (checked ? checked.model.components : model.components), labelOf, colorOf, fmtUs, esc);
     renderLive();
     if (checked) renderSimTable();
   } catch (e) { /* ignore */ }
@@ -543,7 +694,7 @@ async function pollThreads() {
   } catch (e) { /* ignore */ }
 }
 setInterval(pollJob, 700);
-setInterval(pollLive, 600);
+setInterval(pollLive, 500);
 setInterval(pollThreads, 1500);
 
 // ---- tabs, templates, files, keyboard ------------------------------------------
@@ -551,6 +702,7 @@ function showTab(bar, t) {
   document.querySelectorAll(`#${bar} button`).forEach(b => b.classList.toggle("on", b.dataset.t === t));
   document.querySelectorAll(`#${bar} button`).forEach(b => { $("p-" + b.dataset.t).hidden = b.dataset.t !== t; });
   if (t === "sim") renderSim();
+  if (t === "runtime") RT.render(live, (checked ? checked.model.components : model.components), labelOf, colorOf, fmtUs, esc);
   if (t === "json") $("json").value = JSON.stringify(model, null, 2);
 }
 for (const bar of ["ltabs", "mtabs", "rtabs"]) document.querySelectorAll(`#${bar} button`).forEach(b => b.onclick = () => showTab(bar, b.dataset.t));
@@ -565,13 +717,16 @@ async function loadTemplate(id) {
   model = t.model;
   lesson = {title: t.title, lesson: t.lesson};
   selected = 0;
+  draft = null;
   commit(`load example: ${t.title}`);
   renderForm();
 }
-$("tpl").onchange = () => { if ($("tpl").value) loadTemplate($("tpl").value); $("tpl").value = ""; };
+$("tpl").onchange = () => { if ($("tpl").value && leaveDraft()) loadTemplate($("tpl").value); $("tpl").value = ""; };
 $("new").onclick = () => {
+  if (!leaveDraft()) return;
   model = {system: {name: "mysystem", cpus: 2}, components: [NEW_COMPONENT("task1")]};
   lesson = null; selected = 0;
+  draft = null;
   commit("new system");
   renderForm();
 };
@@ -585,6 +740,7 @@ $("file").onchange = async () => {
     model = m.model || m;
     lesson = m.lesson ? {title: m.title, lesson: m.lesson} : null;
     selected = 0;
+  draft = null;
     commit(`open ${f.name}`);
     renderForm();
   } catch (e) { alert("Not a model file: " + e.message); }
@@ -601,6 +757,13 @@ document.addEventListener("click", e => { if (!e.target.closest("#histmenu,#hist
 $("undo").onclick = undo;
 $("redo").onclick = redo;
 document.addEventListener("keydown", e => {
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
+    e.preventDefault();
+    if (!$("p-json").hidden && !$("jsonapply").disabled) applyJson();
+    else if (draft && (draft.dirty || draft.index < 0)) saveDraft();
+    return;
+  }
+  if (e.key === "Escape" && draft && (draft.dirty || draft.index < 0) && !$("p-form").hidden) { cancelDraft(); return; }
   const inText = e.target.tagName === "TEXTAREA" || (e.target.tagName === "INPUT" && e.target.type === "text");
   if (inText) return;  // text fields keep their own undo
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") { e.preventDefault(); e.shiftKey ? redo() : undo(); }
