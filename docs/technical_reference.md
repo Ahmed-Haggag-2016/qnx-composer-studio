@@ -105,6 +105,7 @@ How response times are measured: at each period, `timer_gettime()` gives the tim
 | `POST /api/run` | `{model}` | starts the job: check → write `work/<system>/` → `make` → `stopall` → scp → `start.sh` |
 | `GET /api/job` | | `{state, log, system, names}` |
 | `POST /api/stop` | | stops the running system |
+| `POST /api/compile` | `{model, component}` | `{ok, seconds, diagnostics:[{kind, msg, hook, line, col, file_line}], edited_by_hand}`: compiles that component's file (`q++ -c`, since `q++` links even with `-fsyntax-only`) and maps each diagnostic between `// >>> custom code: <hook>` and `// <<< custom code: <hook>` to the hook and the line in it. An error just after a hook ("expected ';' before '}'") is put on the hook's last line. An unbalanced bracket in a hook is reported there, and the compiler's follow-on errors are dropped |
 | `GET /api/live` | | monitor snapshot |
 | `GET /api/threads` | | `pidin -F "%a %b %p %J %l %i"` rows for the running components |
 | `GET /api/templates`, `/api/template?name=` | | examples |

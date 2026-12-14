@@ -111,3 +111,12 @@ td.chg { background: #d2992244; }
 .rt-cpus { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px; }
 .rt-spark { width: 100%; display: block; border-radius: 4px; }
 #rt-ipc { width: 100%; display: block; border-radius: 6px; }
+.cc { font: 11.5px/1.4 ui-monospace, Menlo, monospace; margin: 2px 0 4px; }
+.cc .error { color: var(--bad); } .cc .warning { color: var(--warn); }
+.cc-status { font-size: 12px; margin: 4px 0 6px; padding: 4px 8px; border-radius: 6px; border: 1px solid var(--line); }
+.cc-status:empty { display: none; }
+.cc-status.ok { color: var(--ok); border-color: #3fb95066; } .cc-status.warn { color: var(--warn); border-color: #d2992266; }
+.cc-status.bad { color: var(--bad); border-color: #f8514966; } .cc-status.busy { color: var(--dim); }
+.cc-status div { font: 11.5px ui-monospace, Menlo, monospace; margin-top: 3px; }
+.cc-status .error { color: var(--bad); } .cc-status .warning { color: var(--warn); }
+textarea.code.has-error { border-color: var(--bad); }

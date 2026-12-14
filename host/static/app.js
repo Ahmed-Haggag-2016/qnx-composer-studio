@@ -269,7 +269,8 @@ function renderForm() {
     </fieldset>
     <fieldset><legend>custom C++ code</legend>
       <div class="codehint">Available: <code>comp.log(level, fmt, ...)</code>, <code>comp.set_value(v, "label")</code>, <code>comp.value()</code>, <code>qcs::busy_us(us)</code></div>
-      ${HOOKS.map(([k, d]) => `<div class="codehint">${d}</div><textarea class="code" spellcheck="false" data-code="${k}">${esc((c.code || {})[k] || "")}</textarea>`).join("")}
+      <div class="cc-status" id="cc_status"></div>
+      ${HOOKS.map(([k, d]) => `<div class="codehint">${esc(d)}</div><textarea class="code" spellcheck="false" data-code="${k}">${esc((c.code || {})[k] || "")}</textarea><div class="cc" id="cc_${k}"></div>`).join("")}
     </fieldset>
     <fieldset><legend>extra policy abilities</legend>
       <div class="row"><label>abilities</label><input type="text" data-abil value="${esc((c.abilities || []).join(", "))}"><span class="hint">comma separated</span></div>
@@ -373,13 +374,56 @@ function bindForm() {
   p.querySelectorAll("[data-code]").forEach(ta => ta.oninput = () => {
     (c().code = c().code || {})[ta.dataset.code] = ta.value;
     draftDirty();
+    scheduleCompile();
   });
+  if (Object.values(c().code || {}).some(v => v && v.trim())) scheduleCompile(50);
   const ab = p.querySelector("[data-abil]");
   if (ab) ab.oninput = () => {
     c().abilities = ab.value.split(",").map(x => x.trim()).filter(Boolean);
     draftDirty();
   };
   bindListButtons();
+}
+
+// ---- live compile check of custom code (q++ -fsyntax-only on the server) -----
+let ccTimer = null, ccSeq = 0;
+function scheduleCompile(delay = 700) {
+  clearTimeout(ccTimer);
+  const st = $("cc_status");
+  if (st) { st.className = "cc-status busy"; st.textContent = "checking with q++…"; }
+  ccTimer = setTimeout(compileDraft, delay);
+}
+async function compileDraft() {
+  if (!draft) return;
+  const my = ++ccSeq;
+  const m = JSON.parse(JSON.stringify(model));
+  const c = JSON.parse(JSON.stringify(draft.comp));
+  c.name = c.name || slug(c.label || "new");
+  if (draft.index >= 0) m.components[draft.index] = c; else m.components.push(c);
+  let r;
+  try {
+    r = await (await fetch("/api/compile", {method: "POST", headers: {"Content-Type": "application/json"},
+                                            body: JSON.stringify({model: m, component: c.name})})).json();
+  } catch (e) { return; }
+  if (my !== ccSeq || !$("cc_status")) return;
+  showCompile(r);
+}
+function showCompile(r) {
+  const st = $("cc_status");
+  for (const [k] of HOOKS) {
+    const box = $("cc_" + k), ta = document.querySelector(`[data-code="${k}"]`);
+    const ds = (r.diagnostics || []).filter(d => d.hook === k);
+    box.innerHTML = ds.map(d => `<div class="${d.kind}">line ${d.line}:${d.col} ${d.kind}: ${esc(d.msg)}</div>`).join("");
+    if (ta) ta.classList.toggle("has-error", ds.some(d => d.kind === "error"));
+  }
+  if (r.error) { st.className = "cc-status bad"; st.textContent = r.error; return; }
+  const errs = (r.diagnostics || []).filter(d => d.kind === "error"), warns = (r.diagnostics || []).filter(d => d.kind === "warning");
+  const outside = (r.diagnostics || []).filter(d => !d.hook && d.kind !== "note");
+  const note = r.edited_by_hand ? " · this file is edited by hand, so the check compiles your edited version" : "";
+  if (r.ok && !warns.length) { st.className = "cc-status ok"; st.textContent = `✓ compiles with q++ for QNX (${r.seconds} s)${note}`; }
+  else if (r.ok) { st.className = "cc-status warn"; st.textContent = `compiles, ${warns.length} warning${warns.length > 1 ? "s" : ""} (${r.seconds} s)${note}`; }
+  else { st.className = "cc-status bad"; st.textContent = `✗ ${errs.length} error${errs.length > 1 ? "s" : ""}: Run on QNX would fail${note}`; }
+  if (outside.length) st.innerHTML += outside.slice(0, 4).map(d => `<div class="${d.kind}">generated line ${d.file_line}: ${esc(d.msg)}${d.kind === "error" ? " (often a missing } or ; in custom code)" : ""}</div>`).join("");
 }
 
 function bindListButtons() {
@@ -581,13 +625,33 @@ function showFile() {
   $("edited").textContent = isRt ? "runtime library (read-only)" : edited ? "✎ edited by hand: builds use your version; model changes don't reach this file" : "generated from the model · type to edit by hand";
   $("revert").hidden = !edited;
 }
-$("files").onchange = () => { fileSel = $("files").value; showFile(); };
+$("files").onchange = () => { fileSel = $("files").value; $("fcc").textContent = ""; showFile(); };
 $("code").oninput = () => {
   if (fileSel === "qcs_runtime.h") return;
   model.overrides = model.overrides || {};
   model.overrides[fileSel] = $("code").value;
   commit(`edit ${fileSel} by hand`, "file." + fileSel);
+  scheduleFileCompile();
 };
+// Hand-edited component file: compile it with q++ as you type.
+let fccTimer = null, fccSeq = 0;
+function scheduleFileCompile() {
+  const comp = fileSel.endsWith(".cpp") ? fileSel.slice(0, -4) : "";
+  if (!comp) { $("fcc").textContent = ""; return; }
+  $("fcc").className = "cc-status busy"; $("fcc").textContent = "checking with q++…";
+  clearTimeout(fccTimer);
+  fccTimer = setTimeout(async () => {
+    const my = ++fccSeq;
+    const r = await (await fetch("/api/compile", {method: "POST", headers: {"Content-Type": "application/json"},
+                                                  body: JSON.stringify({model, component: comp})})).json();
+    if (my !== fccSeq) return;
+    const ds = (r.diagnostics || []).filter(d => d.kind !== "note");
+    const errs = ds.filter(d => d.kind === "error").length;
+    $("fcc").className = "cc-status " + (r.error || errs ? "bad" : ds.length ? "warn" : "ok");
+    $("fcc").innerHTML = r.error ? esc(r.error) : (errs ? `✗ ${errs} error${errs > 1 ? "s" : ""}` : ds.length ? `compiles, ${ds.length} warning${ds.length > 1 ? "s" : ""}` : `✓ compiles with q++ for QNX (${r.seconds} s)`) +
+      ds.slice(0, 6).map(d => `<div class="${d.kind}">line ${d.file_line}: ${esc(d.msg)}</div>`).join("");
+  }, 700);
+}
 $("code").onblur = () => showFile();
 $("revert").onclick = () => {
   delete (model.overrides || {})[fileSel];

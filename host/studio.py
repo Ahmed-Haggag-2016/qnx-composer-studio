@@ -11,6 +11,9 @@ Endpoints
   POST /api/check   {model}   normalised model + findings + generated files (no build)
   POST /api/run     {model}   validate, generate, build with q++, deploy and start on the VM
   POST /api/stop              stop the running system
+  POST /api/compile {model, component}
+                              compile one component with q++ -fsyntax-only and map each
+                              diagnostic to the custom-code box it came from
   GET  /api/job               progress of the last run
   GET  /api/live              qcs_monitor snapshot from the VM
   GET  /api/threads           pidin thread state of the running components
@@ -18,6 +21,7 @@ Endpoints
 Standard library only. SSH commands are fixed strings plus validated names.
 """
 import argparse
+import tempfile
 import json
 import os
 import re
@@ -78,6 +82,110 @@ def check(raw):
     files, gen, edited = build_files(m)
     return {"model": m, "findings": findings, "files": files, "generated": gen, "edited": edited,
             "runtime": (RUNTIME / "qcs_runtime.h").read_text()}
+
+
+DIAG_RE = re.compile(r"^(?P<file>[^:\n]+):(?P<line>\d+):(?P<col>\d+): (?P<kind>error|warning|note): (?P<msg>.*)$")
+COMPILE_LOCK = threading.Lock()
+
+
+def bracket_problem(code):
+    """First unbalanced (, [ or { in a piece of C++ (skipping strings and comments),
+    as (line, message), or None."""
+    pairs, opens, stack = {")": "(", "]": "[", "}": "{"}, "([{", []
+    i, line, n = 0, 1, len(code)
+    while i < n:
+        ch = code[i]
+        if ch == "\n":
+            line += 1
+        elif code.startswith("//", i):
+            j = code.find("\n", i)
+            i = n if j < 0 else j
+            continue
+        elif code.startswith("/*", i):
+            j = code.find("*/", i + 2)
+            line += code.count("\n", i, n if j < 0 else j)
+            i = n if j < 0 else j + 2
+            continue
+        elif ch in "\"'":
+            j = i + 1
+            while j < n and code[j] != ch and code[j] != "\n":
+                j += 2 if code[j] == "\\" else 1
+            i = j + 1
+            continue
+        elif ch in opens:
+            stack.append((ch, line))
+        elif ch in pairs:
+            if not stack or stack[-1][0] != pairs[ch]:
+                return line, f"'{ch}' without a matching '{pairs[ch]}'"
+            stack.pop()
+        i += 1
+    if stack:
+        ch, ln = stack[-1]
+        return ln, f"'{ch}' is never closed"
+    return None
+
+
+def compile_component(raw, name):
+    """Syntax-check one component's generated file. Diagnostics inside custom code
+    carry the hook name and the line number inside that hook."""
+    m = M.normalize(raw)
+    files, _, edited = build_files(m)
+    fname = f"{name}.cpp"
+    if fname not in files:
+        return {"ok": False, "error": f"no component '{name}'"}
+    env = qnx_env()
+    if not env:
+        return {"ok": False, "error": f"QNX environment not found ({QNX_ENV})"}
+    text = files[fname]
+    lines = text.splitlines()
+    # Where is each hook? (line numbers are 1-based, like the compiler's)
+    hooks = []
+    for i, ln in enumerate(lines, 1):
+        st = ln.strip()
+        if st.startswith(codegen.MARK_BEGIN):
+            hooks.append({"key": st[len(codegen.MARK_BEGIN):], "begin": i, "indent": len(ln) - len(ln.lstrip())})
+        elif st.startswith(codegen.MARK_END) and hooks and "end" not in hooks[-1]:
+            hooks[-1]["end"] = i
+    t0 = time.time()
+    with COMPILE_LOCK, tempfile.TemporaryDirectory(prefix="qcs-") as d:
+        src = Path(d) / fname
+        src.write_text(text)
+        # q++ ignores -fsyntax-only and links anyway, so compile to an object file.
+        r = subprocess.run(["q++", "-Vgcc_ntox86_64_cxx", "-std=gnu++20", "-c", "-O0", "-Wall", "-Wextra",
+                            "-Wno-unused-function", "-Wno-unused-parameter", f"-I{RUNTIME}", str(src),
+                            "-o", str(Path(d) / "out.o")],
+                           env=env, capture_output=True, text=True, timeout=30)
+    diags = []
+    for ln in (r.stdout + r.stderr).splitlines():
+        mt = DIAG_RE.match(ln.strip())
+        if not mt or not mt["file"].endswith(fname):
+            continue
+        line, col = int(mt["line"]), int(mt["col"])
+        d = {"kind": mt["kind"], "msg": mt["msg"].replace("qcs::", ""), "file_line": line, "hook": None}
+        for h in hooks:
+            end = h.get("end", 10 ** 9)
+            if h["begin"] < line < end:
+                d.update(hook=h["key"], line=line - h["begin"], col=max(1, col - h["indent"]))
+                break
+            # "expected ';' before '}'" is reported on the line after the code: blame its last line.
+            if end <= line <= end + 1 and d["kind"] == "error" and "before" in d["msg"]:
+                d.update(hook=h["key"], line=end - h["begin"] - 1, col=1, msg=d["msg"] + " (at the end of this code)")
+                break
+        if d["kind"] != "note" or d["hook"]:
+            diags.append(d)
+    # An unbalanced bracket in one box makes the compiler complain far away, in
+    # generated code. Report it on the box and drop those follow-on errors.
+    comp = next((c for c in m["components"] if c["name"] == name), None)
+    bad = {k: bracket_problem(v) for k, v in (comp["code"] if comp else {}).items() if v.strip()}
+    bad = {k: v for k, v in bad.items() if v}
+    if bad and fname not in edited:
+        diags = [x for x in diags if x["hook"] in bad and x["kind"] != "error"]
+        for k, (ln, msg) in bad.items():
+            diags.insert(0, {"kind": "error", "msg": msg, "hook": k, "line": ln, "col": 1, "file_line": 0})
+    if r.returncode != 0 and not any(x["kind"] == "error" for x in diags):
+        diags.append({"kind": "error", "msg": (r.stdout + r.stderr).strip()[-300:], "file_line": 0, "hook": None})
+    return {"ok": r.returncode == 0, "component": name, "diagnostics": diags[:40], "seconds": round(time.time() - t0, 2),
+            "edited_by_hand": fname in edited}
 
 
 class Job:
@@ -344,6 +452,12 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/api/run":
             ok = JOB.start(self._body().get("model") or {})
             return self._send(200, {"reply": "started" if ok else "busy"})
+        if self.path == "/api/compile":
+            b = self._body()
+            name = str(b.get("component", ""))
+            if not NAME_RE.match(name):
+                return self._send(200, {"ok": False, "error": "invalid component name"})
+            return self._send(200, compile_component(b.get("model") or {}, name))
         if self.path == "/api/stop":
             return self._send(200, JOB.stop())
         self._send(404, {"error": "not found"})

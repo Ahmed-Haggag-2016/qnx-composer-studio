@@ -35,8 +35,19 @@ def _indent(code, n):
     return "\n".join(pad + ln if ln.strip() else "" for ln in lines)
 
 
-def _hook(code, n, empty="// (no custom code)"):
-    return _indent(code, n) if code and code.strip() else " " * n + empty
+MARK_BEGIN = "// >>> custom code: "
+MARK_END = "// <<< custom code: "
+
+
+def _hook(code, n, key=None, empty="// (no custom code)"):
+    """Custom code, indented, between marker comments (the Studio maps compiler
+    errors back to the box they came from with these)."""
+    if not (code and code.strip()):
+        return " " * n + empty
+    if key is None:
+        return _indent(code, n)
+    pad = " " * n
+    return f"{pad}{MARK_BEGIN}{key}\n{_indent(code, n)}\n{pad}{MARK_END}{key}"
 
 
 def component_cpp(model, c):
@@ -77,12 +88,12 @@ def component_cpp(model, c):
     if c["code"]["includes"].strip():
         w("")
         w("// ---- custom includes")
-        w(c["code"]["includes"].rstrip())
+        w(_hook(c["code"]["includes"], 0, "includes"))
     w("")
     w(f"static qcs::Component comp({_cstr(n)});")
     w("")
     w("// ---- custom globals")
-    w(_hook(c["code"]["globals"], 0))
+    w(_hook(c["code"]["globals"], 0, "globals"))
     w("")
 
     # Peers
@@ -96,20 +107,20 @@ def component_cpp(model, c):
     w("// Called once per timer period, after the period's work.")
     w("static void on_tick(uint64_t tick) {")
     w("    (void)tick;")
-    w(_hook(c["code"]["tick"], 4))
+    w(_hook(c["code"]["tick"], 4, "tick"))
     w("}")
     w("")
     w("// Called for every message another component sends us. Fill in `reply`.")
     w("static void on_message(const qcs::Msg &msg, qcs::Reply &reply) {")
     w("    (void)msg;")
     w("    (void)reply;")
-    w(_hook(c["code"]["message"], 4))
+    w(_hook(c["code"]["message"], 4, "message"))
     w("}")
     w("")
     w("// Called for every pulse another component sends us.")
     w("static void on_pulse(int value) {")
     w("    (void)value;")
-    w(_hook(c["code"]["pulse"], 4))
+    w(_hook(c["code"]["pulse"], 4, "pulse"))
     w("}")
     w("")
 
@@ -172,7 +183,7 @@ def component_cpp(model, c):
         w("    if (resmgr_msgget(ctp, data, n, sizeof msg->i) == -1) return errno;")
         w("    comp.set_value(std::atof(data));")
         w("    // ---- custom write handler (`data` holds what was written)")
-        w(_hook(c["code"]["write"], 4))
+        w(_hook(c["code"]["write"], 4, "write"))
         w("    _IO_SET_WRITE_NBYTES(ctp, msg->i.nbytes);")
         w("    return _RESMGR_NPARTS(0);")
         w("}")
@@ -292,7 +303,7 @@ def component_cpp(model, c):
     w(f"    comp.log(0, \"ready: priority {prio} {c['policy']}" + (f", every {period} us" if period else "") + "\");")
     w("")
     w("    // ---- custom init")
-    w(_hook(c["code"]["init"], 4))
+    w(_hook(c["code"]["init"], 4, "init"))
     w("")
     w(f"    // {step}. Event loop: wait for the next pulse or message.")
     w("    union {")

@@ -121,7 +121,7 @@ Select `filter`. In **custom C++ code**, the `on_message` box already sets `repl
 if (msg.seq % 1000 == 0) comp.log(0, "served %u requests", msg.seq);
 ```
 
-Press **Save**: it appears in `filter.cpp`. Now edit `control.cpp` directly in the **Generated code** panel. For example, in `on_tick`:
+Under the box, the Studio compiles it with `q++` as you type: delete the `;` and you'll see `expected ';'… (at the end of this code)` on that line within a second. Put it back, then press **Save**: it appears in `filter.cpp`. Now edit `control.cpp` directly in the **Generated code** panel. For example, in `on_tick`:
 
 ```cpp
 if (tick % 2000 == 0) comp.log(1, "hand-written line, tick %llu", (unsigned long long)tick);
