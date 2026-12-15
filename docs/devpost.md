@@ -24,6 +24,8 @@ QNX gives you everything hard real time needs: fixed-priority scheduling, runmas
 - **⚡ Apply live:** change priority, CPUs, period, work or load in the running processes without a rebuild.
 - **📏 Calibrate:** the runtime measures CPU time per period (`CLOCK_THREAD_CPUTIME_ID`, 99th percentile) and the model learns what your code really costs.
 - **🔒 Enforce policy:** builds an image whose kernel enforces the generated policy (system rules recorded by `secpolgenerate`), boots it, runs the system and probes it as each component's type and user: 28 of 28 results as the policy says on the vehicle ECU.
+- **📼 Trace on QNX**: a tracelogger capture, decoded with traceprinter, drawn under the simulated timeline at the same scale.
+- **Worker pools** for servers, generated, simulated, analysed and run on QNX.
 - **Existing programs** become components: your binary is started with the component's priority, runmask, user and security type, watched and calibrated like the rest.
 - **⏱ Kernel costs**: `qcs_bench` measures MsgSend, pulse and context-switch cost and timer release jitter on the target (and the monitor's own load); the simulator and the bound include them.
 - **Requirements traceability**: each component's timing and isolation requirement (your IDs) is traced to its evidence with a status, plus a freedom-from-interference table.
@@ -52,7 +54,7 @@ How much of QNX's real-time behaviour follows from a few rules (priority inherit
 
 ## What's next
 
-Running the board path on a real Raspberry Pi 4 (it cross-builds today), tracelogger import, thread pools per component, adaptive partitioning when available, and resource-manager paths and mutexes in the importer.
+Running the board path on a real Raspberry Pi 4 (it cross-builds today), pools for servers that also send, more trace views (message flows, per-thread), adaptive partitioning when available, and resource-manager paths and mutexes in the importer.
 
 ## Built with
 
