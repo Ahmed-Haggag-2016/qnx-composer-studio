@@ -112,12 +112,16 @@ Generated files are written to `work/<system>/`, ready to copy into your project
 ## Repository layout
 
 ```
-host/studio.py         Studio server (HTTP 8080): check, build, deploy, live data
-host/composer/         model defaults, checks, code generator
-host/static/           the page: app.js (editor, undo, views), sim.js (simulator), rta.js (response-time analysis), style.css
-runtime/               target side: qcs_runtime.h (included by generated code), qcs_monitor.cpp
+host/studio.py         Studio server (HTTP 8080): check, build, deploy, live data, tuning, enforce, scan, import
+host/composer/         model.py (defaults), validate.py (checks), codegen.py (code, scripts, policy),
+                       rta.py (analysis for the CLI), secpol.py (policy merge/compare), importer.py (scan → model)
+host/static/           the page: app.js (editor, undo, views), sim.js (simulator), rta.js (response-time analysis),
+                       fix.js (Fix it for me), report.js (evidence report), runtime.js (Runtime view), style.css
+runtime/               target side: qcs_runtime.h (included by generated code), qcs_monitor.cpp, qcs_probe.cpp
 templates/             the eight examples
-scripts/               start.sh, build_image.sh, qnx_check.py, browser_check.py
+scripts/               qcs (command line), start.sh, build_image.sh, qnx_check.py, browser_check.py
+tests/                 python3 -m unittest discover tests (no QNX needed)
+vm/                    run_vm.sh; images are built into vm/develop and vm/secure (not committed)
 docs/                  codelab, technical reference, video script
 work/                  generated files per system (not committed)
 ```

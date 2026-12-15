@@ -13,7 +13,8 @@ if [ "${1:-}" != "--no-vm" ]; then
     if ! vm_ssh -o ConnectTimeout=2 true </dev/null 2>/dev/null; then
         echo "==> Booting QNX in QEMU"
         : > "$ROOT/vm/develop/serial.log"
-        nohup "$ROOT/vm/run_vm.sh" develop > "$ROOT/vm/develop/run.log" 2>&1 &
+        # setsid: QEMU keeps running if this terminal (or the desktop session) closes
+        setsid nohup "$ROOT/vm/run_vm.sh" develop > "$ROOT/vm/develop/run.log" 2>&1 < /dev/null &
         for i in $(seq 1 60); do vm_ssh -o ConnectTimeout=2 true </dev/null 2>/dev/null && break; sleep 2; done
         vm_ssh true </dev/null || { echo "QNX did not come up: see vm/develop/serial.log"; exit 1; }
     fi
