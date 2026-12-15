@@ -1,0 +1,21 @@
+# Runs on every push: no QNX SDP and no target needed (Python 3 standard library only).
+# In your own project, point "qcs check" at your model to block changes that break a
+# deadline or a QNX rule; the JUnit report shows each deadline as a test.
+name: qcs
+on: [push, pull_request]
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12"}
+      - name: Unit tests (analysis parity with the Studio, policy merge, import, CLI)
+        run: python3 -m unittest discover tests -v
+      - name: The vehicle ECU meets every deadline
+        run: scripts/qcs check 06_vehicle_ecu --junit qcs-ecu.xml
+      - name: The broken rate-monotonic example is caught
+        run: "! scripts/qcs check 05_rate_monotonic --quiet"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: qcs-report, path: qcs-*.xml}

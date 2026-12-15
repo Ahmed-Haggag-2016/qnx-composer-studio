@@ -1,0 +1,129 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
+"""QNX Composer Studio on the command line: for CI, no browser, no QNX needed.
+
+    scripts/qcs check MODEL [--junit FILE] [--allow-unproven] [--quiet]
+        Runs the checks and the response-time analysis (the same as the Studio's
+        "guaranteed ≤" column). Exit code 0: no errors and every deadline proven;
+        1: an error, or a deadline that isn't proven (unless --allow-unproven);
+        2: the model can't be read. --junit writes a JUnit XML report (one test per
+        deadline and per error), which CI systems show as test results.
+    scripts/qcs generate MODEL -o DIR
+        Writes the generated C++, Makefile, start/stop scripts, policy and buildfile.
+    scripts/qcs policy MODEL
+        Prints the generated security policy.
+
+MODEL is a model JSON file, a template file (with a "model" key), or the name of an
+example in templates/ (e.g. 06_vehicle_ecu).
+"""
+import argparse
+import json
+import math
+import sys
+from pathlib import Path
+from xml.sax.saxutils import escape, quoteattr
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "host"))
+from composer import codegen, model as M, rta, validate as V  # noqa: E402
+
+
+def load(spec):
+    p = Path(spec)
+    if not p.exists():
+        p = ROOT / "templates" / (spec if spec.endswith(".json") else spec + ".json")
+    d = json.loads(p.read_text())
+    return M.normalize(d.get("model", d) if isinstance(d, dict) else {}), p
+
+
+def us(v):
+    if v is None or not math.isfinite(v):
+        return "no bound"
+    return f"{v / 1000:.2f} ms" if v >= 1000 else f"{v:.0f} µs"
+
+
+def check(a):
+    try:
+        m, path = load(a.model)
+    except (OSError, ValueError) as e:
+        print(f"qcs: can't read {a.model}: {e}", file=sys.stderr)
+        return 2
+    findings = V.validate(m)
+    bounds = rta.analyse(m)
+    errors = [f for f in findings if f["level"] == "error"]
+    rows, unproven = [], []
+    for c in m["components"]:
+        b = bounds.get(c["name"])
+        if not b:
+            continue
+        ok = math.isfinite(b["bound"]) and b["bound"] <= b["D"]
+        rows.append((c["name"], c["priority"], b, ok))
+        if not ok:
+            unproven.append((c["name"], b))
+    if not a.quiet:
+        print(f"system '{m['system']['name']}' ({path.name}): {len(m['components'])} components, {m['system']['cpus']} CPUs")
+        print(f"\n  {'component':16} {'prio':>4}  {'deadline':>9}  {'guaranteed ≤':>12}  verdict")
+        for n, p, b, ok in rows:
+            print(f"  {n:16} {p:>4}  {us(b['D']):>9}  {us(b['bound']):>12}  {'proven' if ok else 'NOT PROVEN'}")
+            if not ok and b.get("reason"):
+                print(f"  {'':16}       {b['reason']}")
+        print()
+        for f in findings:
+            if f["level"] in ("error", "warning"):
+                print(f"  {f['level'].upper():7} {f['component'] or 'system'}: {f['message']}")
+    proven = len(rows) - len(unproven)
+    fail = bool(errors) or (bool(unproven) and not a.allow_unproven)
+    print(f"\n{'FAIL' if fail else 'OK'}: {proven} of {len(rows)} deadlines proven, {len(errors)} errors, "
+          f"{sum(f['level'] == 'warning' for f in findings)} warnings")
+    if a.junit:
+        cases = []
+        for n, p, b, ok in rows:
+            body = "" if ok else (f'<failure message={quoteattr("deadline not proven: " + (b.get("reason") or us(b["bound"]) + " > " + us(b["D"])))}/>')
+            cases.append(f'  <testcase classname="deadline" name={quoteattr(n)} time="0">{body}</testcase>')
+        for f in findings:
+            if f["level"] == "error":
+                cases.append(f'  <testcase classname="check.{escape(f["rule"])}" name={quoteattr(f["component"] or "system")} time="0">'
+                             f'<failure message={quoteattr(f["message"])}>{escape(f["why"])}</failure></testcase>')
+        nfail = len(unproven) + len(errors)
+        Path(a.junit).write_text(f'<?xml version="1.0" encoding="UTF-8"?>\n<testsuite name={quoteattr("qcs " + m["system"]["name"])} '
+                                 f'tests="{len(cases)}" failures="{nfail}" errors="0">\n' + "\n".join(cases) + "\n</testsuite>\n")
+    return 1 if fail else 0
+
+
+def generate(a):
+    m, _ = load(a.model)
+    out = Path(a.out)
+    out.mkdir(parents=True, exist_ok=True)
+    files = codegen.generate(m)
+    for name, text in files.items():
+        (out / name).write_text(text)
+    (out / "qcs_runtime.h").write_text((ROOT / "runtime" / "qcs_runtime.h").read_text())
+    print(f"wrote {len(files) + 1} files to {out}/ (build: source qnxsdp-env.sh && make -C {out})")
+    return 0
+
+
+def policy(a):
+    m, _ = load(a.model)
+    sys.stdout.write(codegen.generate(m)["policy.pol"])
+    return 0
+
+
+def main():
+    ap = argparse.ArgumentParser(prog="qcs", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    c = sub.add_parser("check", help="checks + response-time analysis; exit code for CI")
+    c.add_argument("model")
+    c.add_argument("--junit", help="write a JUnit XML report")
+    c.add_argument("--allow-unproven", action="store_true", help="only errors fail, not unproven deadlines")
+    c.add_argument("--quiet", action="store_true")
+    g = sub.add_parser("generate", help="write the generated files")
+    g.add_argument("model")
+    g.add_argument("-o", "--out", required=True)
+    p = sub.add_parser("policy", help="print the generated security policy")
+    p.add_argument("model")
+    a = ap.parse_args()
+    return {"check": check, "generate": generate, "policy": policy}[a.cmd](a)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

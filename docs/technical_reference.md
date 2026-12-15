@@ -170,6 +170,16 @@ How response times are measured: at each period, `timer_gettime()` gives the tim
 - System fields apply when you leave the field. The JSON editor applies on **Apply** (Ctrl+S).
 - Undo/redo work on saved steps; undoing with an unsaved draft asks first.
 
+## 5c. Command line
+
+| Command | Does |
+|---|---|
+| `scripts/qcs check MODEL [--junit F] [--allow-unproven] [--quiet]` | `validate` + `rta.analyse` (`host/composer/rta.py`, a line-by-line port of `rta.js`). Exit 0: no errors and every deadline proven; 1: an error or an unproven deadline; 2: unreadable model. JUnit: one `testcase` per deadline and per error. |
+| `scripts/qcs generate MODEL -o DIR` | the generated files plus `qcs_runtime.h`; `make -C DIR` builds them |
+| `scripts/qcs policy MODEL` | the generated policy |
+
+`MODEL`: a model file, a template file, or a template name. `tests/test_qcs.py` (`python3 -m unittest discover tests`) checks the Python analysis against `tests/rta_cases.json` (300 models with the bounds `rta.js` gave, recorded in the browser), the example lessons, code generation, the policy merge, the importer and the CLI exit codes.
+
 ## 6. Server API
 
 | Endpoint | Body | Returns |
