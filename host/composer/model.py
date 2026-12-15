@@ -73,7 +73,8 @@ DEFAULT_SEND = {"to": "", "kind": "send", "every": 1, "payload": ""}
 DEFAULT_LOCK = {"mutex": "", "hold_us": 100}
 DEFAULT_MUTEX = {"name": "", "protocol": "inherit", "ceiling": 0}
 PROTOCOLS = ("inherit", "ceiling", "none")
-DEFAULT_SYSTEM = {"name": "system", "description": "", "cpus": 2, "image": "develop"}
+DEFAULT_SYSTEM = {"name": "system", "description": "", "cpus": 2, "image": "develop",
+                  "language": "cpp"}  # language of components that don't choose one: "c" or "cpp"
 
 
 def _int(v, default, lo=None, hi=None):
@@ -117,6 +118,7 @@ def normalize(model):
         mx["ceiling"] = _int(mx["ceiling"], 0, 0, 255)
         out["mutexes"].append(mx)
     out["system"]["cpus"] = _int(out["system"]["cpus"], 2, 1, 32)
+    out["system"]["language"] = "c" if str(out["system"].get("language", "cpp")).lower() == "c" else "cpp"
     # Kernel costs measured on the target (⏱ Measure kernel costs); absent = built-in defaults.
     ov = (m.get("system") or {}).get("overheads") if isinstance(m.get("system"), dict) else None
     if isinstance(ov, dict):
@@ -171,7 +173,8 @@ def normalize(model):
             x["hold_us"] = _int(x["hold_us"], 0, 0)
         n["program"] = {k: str(n["program"].get(k, "") or "").strip() for k in ("path", "args", "upload")}
         n["requirements"] = {k: str(n["requirements"].get(k, "") or "").strip()[:40] for k in ("timing", "isolation")}
-        n["language"] = "c" if str(n.get("language", "cpp")).lower() == "c" else "cpp"
+        lang = c.get("language") if isinstance(c, dict) and c.get("language") else out["system"]["language"]
+        n["language"] = "c" if str(lang).lower() == "c" else "cpp"
         n["abilities"] = [str(a) for a in (n["abilities"] or [])]
         n["code"] = {k: str(n["code"].get(k, "") or "") for k in CODE_HOOKS}
         out["components"].append(n)

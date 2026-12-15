@@ -57,7 +57,8 @@ The guarantees this tool gives only make sense on a foundation like QNX:
 ### 1. Configure: everything QNX, without the boilerplate
 - **Components** with priority, policy, CPUs (runmask), timer period, work and deadline, server channel and priority inheritance, sends (`MsgSend` or pulse, every N periods), resource manager path, CPU load, user, security type, abilities, and custom C++ for every event.
 - **Mutexes** shared between components with `PTHREAD_PRIO_INHERIT`, `PTHREAD_PRIO_PROTECT` (ceiling) or `PTHREAD_PRIO_NONE`; **worker pools** for servers; **your own existing programs** as components.
-- **C or C++, per component:** the generated code is C++ or C (`<name>.c`, built with `qcc`, using the runtime through `qcs_c.h`); the QNX calls are the same C APIs either way, the custom code is converted when you switch, and the live compile check uses the matching compiler. Mix both in one system.
+- **C or C++:** **New** asks which; the system has a language for new components (switching it converts every component, custom code included), and each component can still choose its own.
+  Per component: the generated code is C++ or C (`<name>.c`, built with `qcc`, using the runtime through `qcs_c.h`); the QNX calls are the same C APIs either way, the custom code is converted when you switch, and the live compile check uses the matching compiler. Mix both in one system.
 - Drafts (nothing changes until **Save**), undo/redo and a history, a JSON editor, requirement IDs for traceability.
 - **Generated code you can read and edit:** one C or C++ program per component with every QNX call written out, plus Makefile (`CPU=aarch64le` too), `start.sh`/`stop.sh` with `on -T type -u user`, `policy.pol` and a buildfile fragment. Edit any file by hand; custom code is **compiled live with `q++`** as you type, with errors shown under the box they came from.
 

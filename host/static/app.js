@@ -9,7 +9,19 @@ const COLORS = ["#a371f7", "#3fb950", "#58a6ff", "#f778ba", "#d29922", "#39c5cf"
 const colorOf = i => COLORS[i % COLORS.length];
 const fmtUs = v => v >= 10000 ? (v / 1000).toFixed(1) + " ms" : v >= 1000 ? (v / 1000).toFixed(2) + " ms" : Math.round(v) + " µs";
 
-const NEW_COMPONENT = name => ({name, label: "", priority: 10, policy: "RR", cpus: [], timer: {period_us: 10000, work_us: 500, deadline_us: 0},
+// Custom code in the other language: the runtime's C and C++ names, pointer vs reference.
+const codeToC = t => t.replace(/\bcomp\.(\w+)\(/g, "qcs_$1(").replace(/\bqcs::kPulse(\w+)/g, (m, x) => "QCS_PULSE_" + x.toUpperCase())
+  .replace(/\bqcs::(\w+)\(/g, "qcs_$1(").replace(/\breply\./g, "reply->").replace(/\bmsg\./g, "msg->")
+  .replace(/\bnullptr\b/g, "NULL").replace(/\bstd::(snprintf|atof|strtod|printf)\b/g, "$1");
+const codeToCpp = t => t.replace(/\bqcs_(busy_us|busy_wall_us|open_peer|cpu_ns)\(/g, "qcs::$1(").replace(/\bqcs_(\w+)\(/g, "comp.$1(")
+  .replace(/\breply->/g, "reply.").replace(/\bmsg->/g, "msg.").replace(/\bNULL\b/g, "nullptr");
+const effLang = c => c.language || (model.system && model.system.language) || "cpp";
+function setLanguage(c, to) {
+  const code = c.code = c.code || {};
+  if (effLang(c) !== to) for (const k of Object.keys(code)) if (code[k]) code[k] = (to === "c" ? codeToC : codeToCpp)(code[k]);
+  c.language = to;
+}
+const NEW_COMPONENT = (name, language = "c") => ({name, label: "", language, priority: 10, policy: "RR", cpus: [], timer: {period_us: 10000, work_us: 500, deadline_us: 0},
   server: {enabled: false, reply_work_us: 0, priority_inheritance: true}, resmgr: {path: "", priority: 0}, sends: [],
   load: {threads: 0, priority: 10, duty_pct: 100}, code: {}});
 
@@ -273,6 +285,8 @@ function renderForm() {
   let h = `<h2>System</h2>
     <div class="row"><label>name</label><input type="text" data-sys="name" value="${esc(s.name || "")}"><span class="hint">applied when you leave the field</span></div>
     <div class="row"><label>CPUs</label><input type="number" data-sys="cpus" min="1" max="8" value="${s.cpus || 2}"><span class="hint">the QEMU VM has 2</span></div>
+    <div class="row"><label>language</label><select id="syslang"><option value="c"${s.language === "c" ? " selected" : ""}>C</option><option value="cpp"${s.language !== "c" ? " selected" : ""}>C++</option></select>
+      <span class="hint">for new components; asks to convert the existing ones</span></div>
     <div class="row"><label title="Kernel costs used by the simulator and the analysis (⏱ Measure kernel costs in the QNX tab)">kernel costs</label>
       <span class="ovrow">${[["msg_us", "MsgSend", 3], ["pulse_us", "pulse", 5], ["jitter_us", "jitter", 0], ["switch_us", "switch", 0]].map(([k, t, d]) =>
         `<label title="${t} (µs), default ${d}">${t}<input type="number" min="0" step="0.1" data-ov="${k}" value="${((s.overheads || {})[k] ?? "")}" placeholder="${d}"></label>`).join("")}</span></div>
@@ -301,8 +315,8 @@ function renderForm() {
       ${field("priority", "priority", "number", {min: 1, max: 254, hint: "1–254 · >63 needs the priority ability"})}
       ${field("policy", "policy", "select", {options: ["FIFO", "RR", "OTHER"]})}
       <div class="row"><label for="f_lang">language</label><select id="f_lang" data-lang>
-        <option value="cpp"${(c.language || "cpp") !== "c" ? " selected" : ""}>C++ (${esc(c.name || "name")}.cpp)</option>
-        <option value="c"${c.language === "c" ? " selected" : ""}>C (${esc(c.name || "name")}.c)</option></select>
+        <option value="c"${effLang(c) === "c" ? " selected" : ""}>C (${esc(c.name || "name")}.c)</option>
+        <option value="cpp"${effLang(c) !== "c" ? " selected" : ""}>C++ (${esc(c.name || "name")}.cpp)</option></select>
         <span class="hint">generated code; the QNX calls are the same C APIs</span></div>
       <div class="row"><label>CPUs (runmask)</label>${Array.from({length: ncpu}, (_, k) =>
         `<label style="width:auto"><input type="checkbox" data-cpu="${k}"${(c.cpus || []).includes(k) ? " checked" : ""}> ${k}</label>`).join(" ")}
@@ -356,7 +370,7 @@ function renderForm() {
       ${field("busy %", "load.duty_pct", "number", {min: 1, max: 100})}
     </fieldset>
     <fieldset><legend>custom C++ code</legend>
-      <div class="codehint">${c.language === "c"
+      <div class="codehint">${effLang(c) === "c"
         ? `In C: <code>qcs_log(level, fmt, ...)</code>, <code>qcs_set_value(v, "label")</code>, <code>qcs_value()</code>, <code>qcs_busy_us(us)</code>; in on_message, <code>msg-&gt;</code> and <code>reply-&gt;</code> are pointers`
         : `Available: <code>comp.log(level, fmt, ...)</code>, <code>comp.set_value(v, "label")</code>, <code>comp.value()</code>, <code>qcs::busy_us(us)</code>`}</div>
       <div class="cc-status" id="cc_status"></div>
@@ -409,6 +423,22 @@ function bindForm() {
     commit(`system ${k} → ${inp.value}`);
     if (k === "cpus") renderForm();
   });
+  $("syslang").onchange = () => {
+    const to = $("syslang").value, name = to === "c" ? "C" : "C++";
+    const others = model.components.filter(c => (c.language || model.system.language || "cpp") !== to);
+    model.system.language = to;
+    if (others.length && confirm(`Convert ${others.length} component${others.length > 1 ? "s" : ""} to ${name} too? Their custom code is converted (comp.x() ↔ qcs_x(), reply. ↔ reply->).`)) {
+      if (draft && draft.dirty && !confirm("This discards your unsaved changes to the open component. Continue?")) { renderForm(); return; }
+      for (const c of model.components) setLanguage(c, to);
+      draft = null;
+      commit(`system language → ${name} (all components)`);
+    } else {
+      // Keep each component's language as it is; only new components follow the system.
+      for (const c of model.components) c.language = c.language || (to === "c" ? "cpp" : "c");
+      commit(`system language → ${name} (new components)`);
+    }
+    renderForm();
+  };
   p.querySelectorAll("[data-ov]").forEach(inp => inp.onchange = () => {
     const ov = model.system.overheads = Object.assign({}, model.system.overheads || {});
     if (inp.value === "") delete ov[inp.dataset.ov]; else ov[inp.dataset.ov] = Math.max(0, +inp.value);
@@ -488,14 +518,7 @@ function bindForm() {
   // Language: convert the custom code too (the runtime's C and C++ names, pointer vs reference).
   const lang = p.querySelector("[data-lang]");
   if (lang) lang.onchange = () => {
-    const to = lang.value, code = c().code = c().code || {};
-    const toC = t => t.replace(/\bcomp\.(\w+)\(/g, "qcs_$1(").replace(/\bqcs::kPulse(\w+)/g, (m, x) => "QCS_PULSE_" + x.toUpperCase())
-      .replace(/\bqcs::(\w+)\(/g, "qcs_$1(").replace(/\breply\./g, "reply->").replace(/\bmsg\./g, "msg->")
-      .replace(/\bnullptr\b/g, "NULL").replace(/\bstd::(snprintf|atof|strtod|printf)\b/g, "$1");
-    const toCpp = t => t.replace(/\bqcs_(busy_us|busy_wall_us|open_peer|cpu_ns)\(/g, "qcs::$1(").replace(/\bqcs_(\w+)\(/g, "comp.$1(")
-      .replace(/\breply->/g, "reply.").replace(/\bmsg->/g, "msg.").replace(/\bNULL\b/g, "nullptr");
-    for (const k of Object.keys(code)) if (code[k]) code[k] = (to === "c" ? toC : toCpp)(code[k]);
-    c().language = to;
+    setLanguage(c(), lang.value);
     draft.dirty = true;
     renderForm();
     scheduleCompile();
@@ -584,7 +607,7 @@ function showCompile(r) {
 function bindListButtons() {
   $("addc").onclick = () => {
     if (!leaveDraft()) return;
-    draft = {index: -1, comp: {label: "", name: "", priority: 10, policy: "RR", cpus: [],
+    draft = {index: -1, comp: {label: "", name: "", language: model.system.language || "cpp", priority: 10, policy: "RR", cpus: [],
              timer: {period_us: 10000, work_us: 500, deadline_us: 0}, sends: [], code: {}}, dirty: true, nameTouched: false};
     renderForm();
     $("f_label").focus();
@@ -1408,14 +1431,23 @@ async function loadTemplate(id) {
   renderForm();
 }
 $("tpl").onchange = () => { if ($("tpl").value && leaveDraft()) loadTemplate($("tpl").value); $("tpl").value = ""; };
-$("new").onclick = () => {
+$("new").onclick = e => {
+  const m = $("newmenu");
+  m.hidden = !m.hidden;
+  if (!m.hidden) { const r = $("new").getBoundingClientRect(); m.style.left = r.left + "px"; m.style.top = r.bottom + 4 + "px"; }
+  e.stopPropagation();
+};
+document.addEventListener("click", e => { if (!$("newmenu").contains(e.target) && e.target !== $("new")) $("newmenu").hidden = true; });
+document.querySelectorAll("[data-newlang]").forEach(b => b.onclick = () => {
+  $("newmenu").hidden = true;
   if (!leaveDraft()) return;
-  model = {system: {name: "mysystem", cpus: 2}, components: [NEW_COMPONENT("task1")]};
+  const lang = b.dataset.newlang;
+  model = {system: {name: "mysystem", cpus: 2, language: lang}, components: [NEW_COMPONENT("task1", lang)]};
   lesson = null; selected = 0;
   draft = null;
-  commit("new system");
+  commit(`new system in ${lang === "c" ? "C" : "C++"}`);
   renderForm();
-};
+});
 $("export").onclick = () => download(`${model.system.name || "model"}.json`, JSON.stringify(model, null, 2));
 $("import").onclick = () => $("file").click();
 $("file").onchange = async () => {

@@ -12,7 +12,7 @@
 <header>
   <h1>QNX <span>Composer</span> Studio</h1>
   <select id="tpl" title="Load an example"><option value="">Examples…</option></select>
-  <button id="new" title="Start an empty system">New</button>
+  <button id="new" title="Start an empty system, in C or C++">New ▾</button>
   <button id="import" title="Open a model file">Open…</button>
   <button id="export" title="Save the model as a file">Save…</button>
   <input type="file" id="file" accept=".json" hidden>
@@ -30,6 +30,10 @@
   <span id="runpill" class="pill">QNX: not running</span>
   <span class="scale" title="Text and panel size"><button class="small" id="scaledn">A−</button><button class="small" id="uiscale">100%</button><button class="small" id="scaleup">A+</button></span>
 </header>
+<div id="newmenu" class="menu" hidden><h2>New system</h2>
+  <button class="newopt" data-newlang="c"><b>C</b><span>the usual language for embedded and QNX work: <code>task1.c</code>, built with <code>qcc</code></span></button>
+  <button class="newopt" data-newlang="cpp"><b>C++</b><span><code>task1.cpp</code>, built with <code>q++</code></span></button>
+  <div class="hint" style="margin-top:6px">You can change it later for the whole system (System → language) or per component; custom code is converted.</div></div>
 <div id="histmenu" class="menu" hidden><h2>History (click a step to go back to it)</h2><div class="history" id="history"></div></div>
 <main>
   <!-- 1. Model -->
