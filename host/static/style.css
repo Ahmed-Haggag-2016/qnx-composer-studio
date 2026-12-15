@@ -166,3 +166,13 @@ header button { padding-left: 9px; padding-right: 9px; }
 .secbar { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; margin-bottom: 6px; }
 #secmode.secure { color: var(--ok); border-color: #3fb95088; }
 #probes td.ok { color: var(--ok); } #probes td.no { color: var(--bad); }
+.proofbar { display: flex; align-items: center; gap: 8px; margin: 8px 0 2px; font-size: 13px; }
+.proofbar .grow { flex: 1; }
+.proofbar b.ok { color: var(--ok); } .proofbar b.bad { color: var(--bad); }
+button#fixbtn { border-color: #a371f7; color: #d2a8ff; }
+.fixpanel { border: 1px solid #a371f788; background: #a371f710; border-radius: 8px; padding: 8px 10px; margin: 6px 0; font-size: 13px; }
+.fixpanel h3 { margin: 0 0 6px; font-size: 13px; color: #d2a8ff; }
+.fixpanel ul { margin: 4px 0 6px 18px; padding: 0; }
+.fixpanel li { margin: 2px 0; } .fixpanel li .why { color: var(--dim); font-size: 12px; }
+.fixpanel .row { display: flex; gap: 6px; margin-top: 6px; }
+.fixpanel td.ok { color: var(--ok); } .fixpanel td.bad { color: var(--bad); }

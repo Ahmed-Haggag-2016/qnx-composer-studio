@@ -709,7 +709,62 @@ function renderSimTable() {
     h += "</tr>";
   });
   $("simtable").innerHTML = h;
+  renderProof(rta);
 }
+
+// ---- "Fix it for me": search for settings that make every deadline provable ------
+let fixResult = null, fixFor = "";
+function renderProof(rta) {
+  if (!previewing && fixFor && fixFor !== JSON.stringify(model)) { $("fixpanel").hidden = true; fixFor = ""; }  // the model changed
+  const per = checked.model.components.filter(c => c.timer.period_us && c.policy !== "OTHER");
+  const ok = per.filter(c => { const b = rta[c.name]; return b && isFinite(b.bound) && b.bound <= b.D; }).length;
+  $("proofbar").innerHTML = per.length ? `<span>Guaranteed by analysis: <b class="${ok === per.length ? "ok" : "bad"}">${ok} of ${per.length}</b> deadlines proven${previewing ? " (preview)" : ""}</span><span class="grow"></span>
+    ${ok < per.length ? `<button class="small" id="fixbtn" title="Search priorities (Audsley's optimal assignment), CPU placement and inheritance settings under which the analysis proves every deadline">🪄 Fix it for me</button>` : ""}` : "";
+  if ($("fixbtn")) $("fixbtn").onclick = () => showFix();
+}
+const cpuText = c => (c && c.length ? "CPU " + c.join(", ") : "any CPU");
+function fixText(ch) {
+  const c = ch.component && checked.model.components.find(x => x.name === ch.component);
+  const who = c ? labelOf(c) : ch.mutex;
+  if (ch.field === "priority") return [`<b>${esc(who)}</b>: priority ${ch.from} → ${ch.to}`, "pthread_setschedparam; levels reassigned with Audsley's optimal priority assignment"];
+  if (ch.field === "cpus") return [`<b>${esc(who)}</b>: ${cpuText(ch.from)} → ${cpuText(ch.to)}`, "ThreadCtl(_NTO_TCTL_RUNMASK); its load threads move with it"];
+  if (ch.field === "server.priority_inheritance") return [`<b>${esc(who)}</b>: priority inheritance ${ch.to ? "ON" : "OFF"}`, "no _NTO_CHF_FIXED_PRIORITY: the server runs at its client's priority"];
+  if (ch.field === "protocol") return [`mutex <b>${esc(who)}</b>: ${ch.from.toUpperCase()} → ${ch.to.toUpperCase()}`, "pthread_mutexattr_setprotocol(PTHREAD_PRIO_INHERIT): the owner runs at its highest waiter's priority"];
+  return [esc(JSON.stringify(ch)), ""];
+}
+function showFix() {
+  const t0 = performance.now();
+  fixResult = FIX.solve(checked.model);
+  fixFor = JSON.stringify(model);
+  const ms = performance.now() - t0;
+  const {before, after, changes} = fixResult;
+  const per = fixResult.model.components.filter(c => c.timer.period_us && c.policy !== "OTHER");
+  const cell = b => !b ? "–" : isFinite(b.bound) ? fmtUs(b.bound) : "no bound";
+  const good = b => b && isFinite(b.bound) && b.bound <= b.D;
+  const left = per.filter(c => !good(after.r[c.name]));
+  let h = `<h3>🪄 ${after.ok === after.n ? "Every deadline can be proven" : after.ok > before.ok ? `${after.ok} of ${after.n} deadlines can be proven (from ${before.ok})` : "No settings found that prove more deadlines"}</h3>`;
+  h += changes.length ? `<div>${changes.length} change${changes.length > 1 ? "s" : ""}, found in ${ms.toFixed(0)} ms:</div><ul>${changes.map(ch => { const [t, w] = fixText(ch); return `<li>${t}<br><span class="why">${esc(w)}</span></li>`; }).join("")}</ul>` : "";
+  h += `<table class="t"><tr><th>component</th><th>deadline</th><th>guaranteed ≤ now</th><th>after</th></tr>${per.map(c => {
+    const b0 = before.r[c.name], b1 = after.r[c.name];
+    return `<tr><td>${esc(labelOf(c))}</td><td>${fmtUs(b1 ? b1.D : 0)}</td><td class="${good(b0) ? "ok" : "bad"}">${cell(b0)}</td><td class="${good(b1) ? "ok" : "bad"}">${cell(b1)}</td></tr>`;
+  }).join("")}</table>`;
+  if (left.length) h += `<div class="why" style="margin-top:6px">Still not proven: ${left.map(c => `<b>${esc(labelOf(c))}</b>${after.r[c.name] && after.r[c.name].reason ? " (" + esc(after.r[c.name].reason) + ")" : ""}`).join("; ")}. Settings alone can't fix this: change the design (e.g. a pulse instead of a blocking send, less work, a longer period).</div>`;
+  h += `<div class="row">${changes.length ? `<button class="small primary" id="fixapply">Apply (one undo step)</button><button class="small" id="fixprev">Preview</button>` : ""}<button class="small" id="fixclose">Close</button></div>`;
+  const p = $("fixpanel");
+  p.innerHTML = h;
+  p.hidden = false;
+  $("fixclose").onclick = () => { p.hidden = true; if (previewing) runCheck(); };
+  if ($("fixprev")) $("fixprev").onclick = () => runCheck(applied(), true);
+  if ($("fixapply")) $("fixapply").onclick = () => {
+    if (draft && draft.dirty && !confirm("This discards your unsaved changes to the open component. Continue?")) return;
+    FIX.apply(model, changes);
+    draft = null;
+    p.hidden = true;
+    commit("🪄 fix: " + changes.map(ch => (ch.component || ch.mutex) + " " + ch.field.replace("server.", "")).join(", "));
+    renderForm();
+  };
+}
+function applied() { const m = JSON.parse(JSON.stringify(model)); FIX.apply(m, fixResult.changes); return m; }
 $("win").onchange = () => { view.len = +$("win").value * 1000; renderSim(); };
 $("lanes").oninput = () => { view.laneH = +$("lanes").value; savePrefs(); renderSim(); };
 $("zin").onclick = () => { const c = view.start + view.len / 2; view.len *= 0.5; view.start = c - view.len / 2; renderSim(); };

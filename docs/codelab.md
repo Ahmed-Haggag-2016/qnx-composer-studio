@@ -95,6 +95,8 @@ Untick CPU **1** for `loop` and tick **0**. Its waiting time disappears. In `loo
 ThreadCtl(_NTO_TCTL_RUNMASK, reinterpret_cast<void *>(0x1u));
 ```
 
+Or press **🪄 Fix it for me** above the table: it finds the same move (loop → CPU0) and shows the bound before and after. **Preview**, then **Apply**; **Undo** takes it back.
+
 Run on QNX to compare. (Here the simulator is more pessimistic than QNX about how often round-robin sharing misses a deadline. See the README's comparison table.)
 
 ---

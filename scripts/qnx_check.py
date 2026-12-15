@@ -4,8 +4,9 @@
 
     scripts/qnx_check.py [template[:edit] ...]
 
-An edit is a dotted path and a value applied to the model first, e.g.
+An edit is a dotted path and a value applied to the model first (several: separate with ;), e.g.
     03_priority_inversion:components.1.server.priority_inheritance=true
+    05_rate_monotonic:components.0.priority=30;components.2.priority=10
 Needs host/studio.py running and the VM up. Compare with the simulator panel.
 """
 import json
@@ -37,8 +38,8 @@ def apply_edit(model, edit):
 def run(spec):
     name, _, edit = spec.partition(":")
     model = api(f"/api/template?name={name}")["model"]
-    if edit:
-        apply_edit(model, edit)
+    for e in filter(None, edit.split(";")):
+        apply_edit(model, e)
     api("/api/run", {"model": model})
     while True:
         time.sleep(0.5)

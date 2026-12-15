@@ -57,6 +57,8 @@
       <div class="legend"><span><i style="background:#3fb950"></i>running</span><span><i style="background:#d29922"></i>ready, waiting for a CPU</span>
         <span><i style="background:#f85149"></i>blocked (MsgSend or mutex)</span><span><i style="background:#58a6ff55"></i>CPU load threads</span>
         <span>▼ timer release</span><span style="margin-left:auto">wheel: zoom · drag: pan · double-click: reset</span></div>
+      <div class="proofbar" id="proofbar"></div>
+      <div class="fixpanel" id="fixpanel" hidden></div>
       <h2>Predicted by the simulator <span id="realhdr"></span></h2>
       <table class="t" id="simtable"></table>
       <h2>Top findings</h2>
@@ -97,6 +99,7 @@
 </main>
 <script src="/sim.js"></script>
 <script src="/rta.js"></script>
+<script src="/fix.js"></script>
 <script src="/runtime.js"></script>
 <script src="/app.js"></script>
 </body>

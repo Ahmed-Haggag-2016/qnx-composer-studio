@@ -80,6 +80,16 @@ JSON. Every field has a default (see [`host/composer/model.py`](../host/composer
 - **No bound** is reported for a cycle of blocking sends (deadlock), when the iteration diverges (overload, or priority inversion with an unbounded load in the way, naming the biggest competitor), and when the bound exceeds the period: releases would then pile up, which this method doesn't analyse.
 - Not covered: kernel overheads, interrupts, VM stalls and custom code (the configured `work_us` is used).
 
+## 4b2. Fix it for me
+
+[`host/static/fix.js`](../host/static/fix.js) `FIX.solve(model)` returns `{model, before, after, changes}`. Candidates are compared by the number of periodic components whose RTA bound meets the deadline, then by total relative slack; a candidate is kept only if it is better.
+
+1. **Protocols:** for each server with inheritance off, try it on; for each `PRIO_NONE` mutex, try `inherit`.
+2. **Priorities:** Audsley's optimal priority assignment over the levels the periodic components already use (made distinct). From the lowest level up, the first component (longest deadline first) whose bound meets its deadline with all unassigned components above it gets the level. If none fits, the rest are ordered deadline-monotonic. Servers and load threads keep their priorities.
+3. **CPUs:** for components that still fail, and components with load threads, try any CPU and each single CPU, each followed by step 2; two passes.
+
+`FIX.apply(model, changes)` applies the change list to the editor's model by name; the page commits it as one undo step. Not fixable by settings: deadlocks, work longer than the deadline, overload.
+
 ## 4c. Mutexes
 
 - **Model:** `mutexes: [{name, protocol: inherit|ceiling|none, ceiling}]` at the top level; per component `locks: [{mutex, hold_us}]`, taken in order every period after the work and before the sends.
