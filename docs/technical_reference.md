@@ -148,12 +148,29 @@ The server only accepts names matching `[a-z][a-z0-9_]{0,23}` in shell commands.
 
 ## 7. Enforcing the generated policy
 
-The Studio runs systems on the develop image, where `secpolgenerate` records but doesn't enforce. To enforce:
-1. Run the system on the develop image and save the recording: `vm_ssh cat /dev/secpolgenerate/policy > recorded.pol`.
-2. Replace the recorded rules for your component types with `work/<system>/policy.pol`.
-3. `secpolcompile` it, then build with `mkqnximage --secpol=secure --policy=<file>`.
+**🔒 Enforce policy on QNX** (`POST /api/enforce`, `Job._enforce` in `host/studio.py`, merge logic in `host/composer/secpol.py`):
 
-Step 2 is the important one: a recording approves everything that happened, including mistakes.
+1. **Recording.** On the develop image `secpolgenerate` allows everything and records it. The Studio reads `/dev/secpolgenerate/policy` and keeps a copy in `vm/policy/recorded.pol` (used when the secure image is already running). The recorder writes about every 100 s, so run a system for a moment first.
+2. **Merge.** `secpol.strip_qcs()` removes every `qcs_*` type, its `# === Rules for type qcs_*` section and every mention in other rules (e.g. `settypeid:` lists): a recording approves whatever happened, mistakes included. `secpol.merge()` adds the generated `policy.pol` → `work/<system>/secure.pol`. `secpol.compare()` lists abilities, connects and attaches the components used on the develop image that the generated rules don't grant ("⚠ … would be denied").
+3. **Build.** `scripts/build_image.sh secure work/<system>/secure.pol` (`mkqnximage --secpol=secure --policy=…`, which also checks that every type that starts another can grant it its abilities). A failed build stops here with the compiler's messages.
+4. **Boot.** The running VM is stopped (its `qemu.pid`) and `vm/secure` is booted on the same ports; `vm/secure/policy_system` records which system the image's policy is for (Run on QNX refuses other systems on it).
+5. **Run** as usual (build, copy, `start.sh`, monitor).
+6. **Probe.** `runtime/qcs_probe.cpp` is run as `on -T <type> -u <uid>:<uid> ./qcs_probe connect|prio|attach <arg>` for the matrix in `probe_matrix()`. Its output goes to a file because component types may not use pipes (`pipe_t`).
+
+What the generated policy grants, and why (each item came from a recording or a denial on the secure image):
+
+| Rule | Why |
+|---|---|
+| `nonroot prot_exec map_fixed public_channel` | run as a non-root user, load shared libraries, create channels |
+| `priority:0-N` | N = the highest of its own, load, resmgr priority **and the priority of every component that sends to it** (a channel without `_NTO_CHF_FIXED_PRIORITY` runs the receiver at the sender's priority) |
+| `connection` | components that send pulses (`MsgSendPulse` to another process) |
+| `pathspace`, `allow_attach` | resource manager path, `/dev/name/local/<name>` for servers |
+| `allow A B:channel connect` | one per send in the model |
+| root shell: `settypeid`, `spawn_setuid/gid`, `gain_priv:<all of the above>` | `start.sh` starts each component with its type and user, holding abilities the shell doesn't hold |
+| root shell: `xprocess_query:<uids>`, `signal`, `connection`, `allow user_root_t {types}:channel connect` | `qcs_monitor` reads their `/proc` data, `stopall`/`stop.sh` stop them, the live-tuning pulse |
+| `allow sshd_t self:ability { gain_priv:channel_connect }` | sshd starts the root shell, whose `channel_connect` range grew |
+
+Under enforcement, live tuning to a priority the policy doesn't grant is refused by QNX (`tune_err: priority 95 refused: Operation not permitted`) and the component keeps its priority, timer pulse included.
 
 ## 8. Troubleshooting
 

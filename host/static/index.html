@@ -77,6 +77,13 @@
       <textarea id="code" spellcheck="false"></textarea>
     </div>
     <div class="pane" id="p-qnx" hidden>
+      <h2>Security policy</h2>
+      <div class="secbar">
+        <span id="secmode" class="pill">image: ?</span>
+        <button class="small" id="enforce" title="Build a QNX image that enforces this system's generated policy (the image's own services as recorded by secpolgenerate), boot it, run the system on it and probe what the policy denies">🔒 Enforce policy on QNX</button>
+        <button class="small" id="todevelop" title="Boot the develop image again (policy recorded, not enforced)">Back to develop image</button>
+      </div>
+      <table class="t" id="probes"></table>
       <h2>Build and deploy</h2>
       <div id="runlog">Press “Run on QNX” to generate, build with q++ and run this system on the QNX 8.0 VM.</div>
       <h2>Measured on QNX</h2>

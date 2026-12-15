@@ -831,6 +831,33 @@ $("run").onclick = async () => {
 };
 $("stop").onclick = async () => { await fetch("/api/stop", {method: "POST"}); };
 
+// ---- security policy: enforce it on a secure image, and probe it --------------------
+$("enforce").onclick = async () => {
+  if (!confirm("Build an image that enforces this system's security policy, reboot the QNX VM with it (about a minute) and run the system there?")) return;
+  showTab("rtabs", "qnx");
+  $("runlog").textContent = "starting…";
+  await fetch("/api/enforce", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({model})});
+  livePrev = null; liveRates = {};
+};
+$("todevelop").onclick = async () => {
+  if (!confirm("Reboot the QNX VM with the develop image (policy recorded, not enforced)?")) return;
+  await fetch("/api/vm", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({mode: "develop"})});
+};
+let lastProbeKey = "";
+function renderSecurity(j) {
+  const m = $("secmode");
+  m.className = "pill" + (j.mode === "secure" ? " secure" : "");
+  m.textContent = j.mode === "secure" ? "image: secure · policy ENFORCED" : j.mode === "develop" ? "image: develop · policy recorded, not enforced" : "image: unknown (run a system)";
+  $("enforce").disabled = $("todevelop").disabled = j.state === "running";
+  $("todevelop").hidden = j.mode !== "secure";
+  const key = JSON.stringify(j.probes || []);
+  if (key === lastProbeKey) return;
+  lastProbeKey = key;
+  const ps = j.probes || [];
+  $("probes").innerHTML = ps.length ? `<tr><th>component</th><th>tries to</th><th>policy says</th><th>QNX answered</th></tr>` + ps.map(p =>
+    `<tr><td>${esc(p.component)}</td><td style="text-align:left">${esc(p.what)}</td><td>${p.expect}</td><td class="${p.ok ? "ok" : "no"}" title="${esc(p.why || "")}">${p.ok ? "✓ " : "✗ "}${p.result}</td></tr>`).join("") : "";
+}
+
 // ---- live tuning: change the running system without a rebuild --------------------
 let appliedJson = "", autoTuneTimer = null, tuning = false;
 const canTune = () => liveNames.length && lastJobState !== "running" && checked && checked.model.system.name === lastSystem &&
@@ -870,6 +897,7 @@ async function pollJob() {
     else { p.className = "pill"; p.textContent = "QNX: not running"; }
     $("run").disabled = j.state === "running" || (checked && checked.findings.some(f => f.level === "error"));
     lastJobState = j.state;
+    renderSecurity(j);
     liveNames = j.names || [];
     lastSystem = j.system || "";
     updateTuneBtn();

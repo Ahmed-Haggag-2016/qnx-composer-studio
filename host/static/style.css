@@ -163,3 +163,6 @@ header button { padding-left: 9px; padding-right: 9px; }
 .rt-lh .rt-sub { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; flex: 0 1 auto; }
 .rt-lh .grow { flex: 1 1 0; }
 .rt-lh button { flex: none; }
+.secbar { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; margin-bottom: 6px; }
+#secmode.secure { color: var(--ok); border-color: #3fb95088; }
+#probes td.ok { color: var(--ok); } #probes td.no { color: var(--bad); }

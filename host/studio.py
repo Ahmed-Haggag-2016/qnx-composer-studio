@@ -17,6 +17,10 @@ Endpoints
   POST /api/tune    {model}   apply the live-tunable settings (priority, policy, runmask,
                               period, work, deadline, reply work, load) to the running
                               system without a rebuild; lists what still needs one
+  POST /api/enforce {model}   one click: build an image that enforces the generated security
+                              policy (system part recorded on the develop image), boot it,
+                              run the system there and probe what the policy denies
+  POST /api/vm      {mode}    switch the VM to the develop or secure image
   GET  /api/job               progress of the last run
   GET  /api/live              qcs_monitor snapshot from the VM
   GET  /api/threads           pidin thread state of the running components
@@ -39,7 +43,7 @@ from pathlib import Path
 HOST = Path(__file__).resolve().parent
 ROOT = HOST.parent
 sys.path.insert(0, str(HOST))
-from composer import codegen, model as M, validate as V  # noqa: E402
+from composer import codegen, model as M, secpol, validate as V  # noqa: E402
 
 STATIC = HOST / "static"
 TEMPLATES = ROOT / "templates"
@@ -196,27 +200,29 @@ class Job:
         self.lock = threading.Lock()
         self.state, self.log, self.system, self.names, self.t = "idle", [], None, [], 0.0
         self.model, self.edited = None, []  # what is running: base for live tuning
+        self.mode, self.probes, self.policy_diff = None, [], []
 
     def snapshot(self):
         with self.lock:
             return {"state": self.state, "log": self.log[-200:], "system": self.system, "names": self.names,
-                    "t": self.t}
+                    "t": self.t, "mode": self.mode, "probes": self.probes, "policy_diff": self.policy_diff}
 
     def say(self, line):
         with self.lock:
             self.log.append(line)
 
-    def start(self, raw):
+    def start(self, raw, what="run"):
         with self.lock:
             if self.state == "running":
                 return False
             self.state, self.log, self.t = "running", [], time.time()
-        threading.Thread(target=self._run, args=(raw,), daemon=True).start()
+        steps = {"run": self._steps, "enforce": self._enforce, "develop": self._to_develop}[what]
+        threading.Thread(target=self._run, args=(raw, steps), daemon=True).start()
         return True
 
-    def _run(self, raw):
+    def _run(self, raw, steps):
         try:
-            ok = self._steps(raw)
+            ok = steps(raw)
             with self.lock:
                 self.state = "ok" if ok else "failed"
         except Exception as e:  # report anything unexpected to the page
@@ -238,10 +244,16 @@ class Job:
         if not all(NAME_RE.match(n) for n in names + [sysn]):
             self.say("invalid name")
             return False
+        if vm_mode() == "secure":
+            enforced = POLICY_OF.read_text().strip() if POLICY_OF.exists() else "?"
+            if enforced != sysn:
+                self.say(f"✗ the secure image enforces the policy of '{enforced}', which doesn't know this system's "
+                         f"types. Use 🔒 Enforce policy for '{sysn}', or go back to the develop image.")
+                return False
         out = WORK / sysn
         out.mkdir(parents=True, exist_ok=True)
         for f in out.iterdir():
-            if f.is_file():
+            if f.is_file() and f.name != "secure.pol":
                 f.unlink()
         for name, text in c["files"].items():
             (out / name).write_text(text)
@@ -303,7 +315,134 @@ class Job:
         for line in o.splitlines():
             if line.strip():
                 self.say("   " + re.sub(r"\s{2,}", "  ", line.strip()))
-        self.say("4/4 running. Live values appear in the simulator panel and the QNX tab.")
+        self.mode = vm_mode()
+        self.say("4/4 running. Live values appear in the simulator panel and the QNX tab." +
+                 (" The security policy is ENFORCED on this image." if self.mode == "secure" else ""))
+        return True
+
+    # ---- enforced security policy -------------------------------------------------
+    def _enforce(self, raw):
+        c = check(raw)
+        m = c["model"]
+        if V.has_errors(c["findings"]):
+            self.say("Fix the errors in Checks first.")
+            return False
+        sysn = m["system"]["name"]
+        if not NAME_RE.match(sysn):
+            self.say("invalid name")
+            return False
+        mode = vm_mode()
+        self.mode = mode
+        # 1. The system part of the policy: what the image's own services do, recorded by
+        #    secpolgenerate on the develop image (kept, so it also works from the secure one).
+        REC.parent.mkdir(parents=True, exist_ok=True)
+        if mode == "develop":
+            rc, o = vm("cat /dev/secpolgenerate/policy", timeout=30)
+            if rc == 0 and "type user_root_t;" in o:
+                REC.write_text(o)
+                self.say(f"1/6 recorded policy of the develop image: {len(o.splitlines())} lines (secpolgenerate)")
+            elif not REC.exists():
+                self.say("✗ couldn't read /dev/secpolgenerate/policy from the develop image")
+                return False
+        elif not REC.exists():
+            self.say("✗ no recording yet: switch to the develop image, run a system, then try again")
+            return False
+        else:
+            self.say("1/6 using the recording saved from the develop image")
+        recorded = REC.read_text()
+        # 2. Merge with the generated rules, compare with what really happened, compile.
+        gen = c["files"]["policy.pol"]
+        out = WORK / sysn
+        out.mkdir(parents=True, exist_ok=True)
+        full = secpol.merge(recorded, gen, sysn)
+        (out / "secure.pol").write_text(full)
+        diff = secpol.compare(recorded, gen)
+        with self.lock:
+            self.policy_diff = diff
+        gaps = [d for d in diff if d["missing"]]
+        self.say(f"2/6 policy for '{sysn}': system rules recorded, {len(m['components'])} component types generated "
+                 f"→ work/{sysn}/secure.pol")
+        for d in diff:
+            if not d["recorded"]:
+                self.say(f"   {d['type']}: not in the recording (run it on the develop image to compare)")
+            for x in d["missing"]:
+                self.say(f"   ⚠ {d['type']} used {x} on the develop image, but the generated policy doesn't allow it")
+        if not gaps:
+            self.say("   generated rules cover everything the components did on the develop image")
+        env = qnx_env()
+        if not env:
+            self.say(f"QNX environment not found ({QNX_ENV}).")
+            return False
+        # 3. Build the secure image.
+        t0 = time.time()
+        r = subprocess.run([str(ROOT / "scripts" / "build_image.sh"), "secure", str(out / "secure.pol")], env=env,
+                           capture_output=True, text=True, timeout=600)
+        if r.returncode != 0:
+            errs = [x for x in (r.stdout + r.stderr).splitlines() if not x.startswith("Generating")]
+            self.say("✗ the secure image wasn't built:")
+            for x in errs[-14:]:
+                self.say("   " + x)
+            return False
+        self.say(f"3/6 built the secure image with mkqnximage --secpol=secure in {time.time() - t0:.0f} s")
+        # 4. Boot it.
+        self.system, self.names, self.model = None, [], None
+        if not switch_vm("secure", self.say, force=True):
+            return False
+        POLICY_OF.write_text(sysn)  # which system's policy the secure image enforces
+        self.mode = "secure"
+        self.say("4/6 booted: procnto now enforces the policy")
+        # 5. Build, deploy and run the system on it, as usual.
+        self.say("5/6 running the system on the secure image:")
+        if not self._steps(raw):
+            return False
+        # 6. Probe the policy.
+        return self._probe(m)
+
+    def _probe(self, m):
+        env = qnx_env()
+        probe = ROOT / "build" / "qcs_probe"
+        src = RUNTIME / "qcs_probe.cpp"
+        if not probe.exists() or probe.stat().st_mtime < src.stat().st_mtime:
+            r = subprocess.run(["q++", "-Vgcc_ntox86_64_cxx", "-std=gnu++20", "-O2", "-o", str(probe), str(src)],
+                               env=env, capture_output=True, text=True)
+            if r.returncode != 0:
+                self.say("✗ qcs_probe build failed: " + r.stderr[-300:])
+                return False
+        subprocess.run(SCP + [str(probe), "root@127.0.0.1:/data/qcs/qcs_probe"], stdin=subprocess.DEVNULL,
+                       capture_output=True, timeout=60)
+        tests = probe_matrix(m)
+        # Output goes to a file: the component types may not use pipes (pipe_t).
+        cmd = "cd /data/qcs && chmod +x qcs_probe && " + "; ".join(
+            f"on -T {t['type']} -u {t['uid']}:{t['uid']} ./qcs_probe {t['op']} {t['arg']} </dev/null >/tmp/qcs_p 2>&1;"
+            f" echo \"#{i} $(cat /tmp/qcs_p)\"" for i, t in enumerate(tests))
+        rc, o = vm(cmd, timeout=120)
+        got = {}
+        for line in o.splitlines():
+            mm = re.match(r"#(\d+) (ALLOWED|DENIED)\s*(.*)", line.strip())
+            if mm:
+                got[int(mm.group(1))] = (mm.group(2), mm.group(3))
+        ok = 0
+        for i, t in enumerate(tests):
+            res, why = got.get(i, ("?", "no answer"))
+            t["result"], t["why"], t["ok"] = res, why, res == t["expect"]
+            ok += t["ok"]
+        with self.lock:
+            self.probes = tests
+        self.say(f"6/6 probed the policy: {ok} of {len(tests)} results as the policy says")
+        for t in tests:
+            mark = "✓" if t["ok"] else "✗"
+            self.say(f"   {mark} {t['component']}: {t['what']} → {t['result']}{' (' + t['why'] + ')' if t['why'] else ''}"
+                     f"{'' if t['ok'] else '  expected ' + t['expect']}")
+        return ok == len(tests)
+
+    def _to_develop(self, raw):
+        self.system, self.names, self.model = None, [], None
+        if not switch_vm("develop", self.say):
+            return False
+        self.mode = "develop"
+        with self.lock:
+            self.probes, self.policy_diff = [], []
+        self.say("back on the develop image: the policy is recorded again, not enforced")
         return True
 
     def stop(self):
@@ -318,6 +457,77 @@ class Job:
 
 
 JOB = Job()
+REC = ROOT / "vm" / "policy" / "recorded.pol"
+POLICY_OF = ROOT / "vm" / "secure" / "policy_system"
+
+
+def vm_mode():
+    """'develop' or 'secure' (from the running image), None if unreachable."""
+    try:
+        rc, o = vm("test -e /dev/secpolgenerate/policy && echo develop || echo secure", timeout=10)
+    except subprocess.SubprocessError:
+        return None
+    o = o.strip().splitlines()
+    return o[-1] if rc == 0 and o and o[-1] in ("develop", "secure") else None
+
+
+def switch_vm(mode, say, force=False):
+    """Stop the VM that runs and boot vm/<mode> (same ports). True once SSH answers.
+    force: reboot even if that image already runs (it was rebuilt)."""
+    if not force and vm_mode() == mode:
+        say(f"   the {mode} image is already running")
+        return True
+    if not (ROOT / "vm" / mode / "output" / "disk-qemu").exists():
+        say(f"✗ no {mode} image: scripts/build_image.sh {mode}")
+        return False
+    for other in ("develop", "secure"):
+        pidf = ROOT / "vm" / other / "qemu.pid"
+        if pidf.exists():
+            try:
+                os.kill(int(pidf.read_text().strip()), 15)
+            except (ValueError, ProcessLookupError, PermissionError):
+                pass
+    time.sleep(2)
+    log = open(ROOT / "vm" / mode / "run.log", "w")
+    subprocess.Popen([str(ROOT / "vm" / "run_vm.sh"), mode], stdin=subprocess.DEVNULL, stdout=log, stderr=log,
+                     start_new_session=True)
+    say(f"   booting the {mode} image…")
+    for _ in range(60):
+        time.sleep(2)
+        if vm_mode() == mode:
+            return True
+    say(f"✗ the {mode} image didn't answer on SSH within 2 minutes (see vm/{mode}/serial.log)")
+    return False
+
+
+def probe_matrix(m):
+    """What qcs_probe tries for each component, and what the generated policy should answer."""
+    comps = m["components"]
+    servers = [c["name"] for c in comps if c["server"]["enabled"]]
+    tests = []
+    for c in comps:
+        T, uid, n = M.sec_type(c), c["user"], c["name"]
+        targets = {x["to"] for x in c["sends"]}
+        for s in servers:
+            if s == n:
+                continue
+            if s in targets:
+                tests.append({"component": n, "type": T, "uid": uid, "op": "connect", "arg": s, "expect": "ALLOWED",
+                              "what": f"connect to {s} (it sends to it)"})
+        others = [s for s in servers if s != n and s not in targets]
+        if others:
+            tests.append({"component": n, "type": T, "uid": uid, "op": "connect", "arg": others[0], "expect": "DENIED",
+                          "what": f"connect to {others[0]} (no send in the model)"})
+        top = codegen.granted_priority(m, c)
+        tests.append({"component": n, "type": T, "uid": uid, "op": "prio", "arg": str(top), "expect": "ALLOWED",
+                      "what": f"priority {top} (granted)"})
+        if top < 254:
+            hi = max(top + 1, 64)
+            tests.append({"component": n, "type": T, "uid": uid, "op": "prio", "arg": str(hi), "expect": "DENIED",
+                          "what": f"priority {hi} (above what it's granted)"})
+        tests.append({"component": n, "type": T, "uid": uid, "op": "attach", "arg": f"x_{n}"[:24], "expect": "DENIED",
+                      "what": f"register the name x_{n} (not its own)"})
+    return tests
 
 # What live tuning can change in a running component (see apply_tune() in the
 # generated code). Everything else needs Run on QNX (a rebuild).
@@ -543,6 +753,15 @@ class Handler(BaseHTTPRequestHandler):
             if not NAME_RE.match(name):
                 return self._send(200, {"ok": False, "error": "invalid component name"})
             return self._send(200, compile_component(b.get("model") or {}, name))
+        if self.path == "/api/enforce":
+            ok = JOB.start(self._body().get("model") or {}, "enforce")
+            return self._send(200, {"reply": "started" if ok else "busy"})
+        if self.path == "/api/vm":
+            mode = self._body().get("mode")
+            if mode != "develop":
+                return self._send(200, {"reply": "only 'develop' (use /api/enforce for secure)"})
+            ok = JOB.start({}, "develop")
+            return self._send(200, {"reply": "started" if ok else "busy"})
         if self.path == "/api/tune":
             b = self._body()
             return self._send(200, tune(b.get("model") or {}, quiet=bool(b.get("auto"))))

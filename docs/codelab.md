@@ -167,6 +167,14 @@ Priority, policy, CPUs, period, work, deadline, work per request and CPU load (p
 
 ---
 
+## Step 6c: Enforce the security policy (3 min)
+
+With **6 · Vehicle ECU** loaded (run it once on the develop image first, so the recorder has seen it), open the **QNX (live)** tab and press **🔒 Enforce policy on QNX**. In about 25 seconds the Studio builds an image whose kernel enforces `work/ecu/secure.pol`, boots it, runs the system and probes it. The table lists what each component tried and what QNX answered: `adas` may connect to `steering` (it sends to it) but not to `actuator`, `brake` may use priority 90 but not 91, nobody may register a name that isn't theirs. The pill reads **image: secure · policy ENFORCED**.
+
+Now set `brake`'s priority to 95 with **⚡ Apply live**: the log shows `priority 95 refused: Operation not permitted`, because the policy grants brake 0-90. Press **Back to develop image** when you're done.
+
+---
+
 ## Step 7: Take it to a project (2 min)
 
 After a run, `work/<system>/` holds everything:
