@@ -1,6 +1,6 @@
 # QNX Composer Studio
 
-**Design a QNX 8.0 system, see every setting's effect instantly, prove its deadlines, run it on real QNX with one click, and enforce its security policy, all from one desktop tool on your PC.**
+**Design a QNX 8.0 system in C or C++, see every setting's effect instantly, prove its deadlines, run it on real QNX with one click, and enforce its security policy, all from one desktop tool on your PC.**
 
 ![QNX Composer Studio: model, instant simulation with a guaranteed bound, and generated QNX code](docs/img/studio.png)
 
@@ -29,7 +29,7 @@ QNX Composer Studio turns that loop around. You describe the system once, and th
 
 | Without it | With QNX Composer Studio |
 |---|---|
-| Write scheduling, channel and timer setup by hand, file by file | Fill in a form (or JSON); readable QNX C++, Makefile, start scripts, buildfile and security policy are generated, and stay editable by hand |
+| Write scheduling, channel and timer setup by hand, file by file | Fill in a form (or JSON); readable QNX C or C++, Makefile, start scripts, buildfile and security policy are generated, and stay editable by hand |
 | Find out about a priority inversion on the bench, under load | The simulator shows it the moment you change the setting; the analysis says it can't be bounded; **Fix it for me** proposes the change |
 | "It worked in the lab" | A response-time bound that holds for every timing, including measured QNX kernel costs |
 | Hand-written security policy, tested by hoping | The policy is generated, built into an enforcing image, and **attacked by probes** as each component's user and type |
@@ -57,8 +57,9 @@ The guarantees this tool gives only make sense on a foundation like QNX:
 ### 1. Configure: everything QNX, without the boilerplate
 - **Components** with priority, policy, CPUs (runmask), timer period, work and deadline, server channel and priority inheritance, sends (`MsgSend` or pulse, every N periods), resource manager path, CPU load, user, security type, abilities, and custom C++ for every event.
 - **Mutexes** shared between components with `PTHREAD_PRIO_INHERIT`, `PTHREAD_PRIO_PROTECT` (ceiling) or `PTHREAD_PRIO_NONE`; **worker pools** for servers; **your own existing programs** as components.
+- **C or C++, per component:** the generated code is C++ or C (`<name>.c`, built with `qcc`, using the runtime through `qcs_c.h`); the QNX calls are the same C APIs either way, the custom code is converted when you switch, and the live compile check uses the matching compiler. Mix both in one system.
 - Drafts (nothing changes until **Save**), undo/redo and a history, a JSON editor, requirement IDs for traceability.
-- **Generated code you can read and edit:** one C++ program per component with every QNX call written out, plus Makefile (`CPU=aarch64le` too), `start.sh`/`stop.sh` with `on -T type -u user`, `policy.pol` and a buildfile fragment. Edit any file by hand; custom code is **compiled live with `q++`** as you type, with errors shown under the box they came from.
+- **Generated code you can read and edit:** one C or C++ program per component with every QNX call written out, plus Makefile (`CPU=aarch64le` too), `start.sh`/`stop.sh` with `on -T type -u user`, `policy.pol` and a buildfile fragment. Edit any file by hand; custom code is **compiled live with `q++`** as you type, with errors shown under the box they came from.
 
 ### 2. See it: instant simulation and visualization
 - The **simulator** replays 200 ms of QNX scheduling in 10–30 ms, on every change: who runs, who waits for a CPU, who is blocked in `MsgSend` or on a mutex, CPU load, worst response and misses.

@@ -27,7 +27,7 @@ The tool's guarantees rest on what QNX provides: fixed-priority preemptive sched
 - **Configure** a system as components (priority, policy, CPUs, period, work, deadline, channel, inheritance, sends, mutexes, resource manager, CPU load, user, security type, custom C++), with drafts and undo.
 - **Simulate** it instantly in the browser with QNX's scheduling rules, and **prove** it: response-time analysis gives a bound that holds for every timing (fuzz-tested against the simulator on 7,400 variants).
 - **🪄 Fix it for me:** Audsley's optimal priority assignment, CPU placement and inheritance settings until every deadline is proven.
-- **Generate** readable QNX C++ (every call written out), Makefile, start scripts with `on -T type -u user`, security policy, buildfile; edit any file by hand, compiled live with `q++`.
+- **Generate** readable QNX C or C++, per component (every call written out), Makefile, start scripts with `on -T type -u user`, security policy, buildfile; edit any file by hand, compiled live with `q++`.
 - **▶ Run on QNX 8.0** with one click and compare measured with predicted; a live view reads the kernel directly (CPU per core, threads, channels with queue depths, timers, connections, mutex waits).
 - **⚡ Apply live:** change priority, CPUs, period, work or load in the running processes without a rebuild.
 - **📏 Calibrate:** the runtime measures CPU time per period (`CLOCK_THREAD_CPUTIME_ID`, 99th percentile) and the model learns what your code really costs.

@@ -11,6 +11,7 @@ generate(model) -> {filename: text}
   buildfile.build   lines to add to an mkifs buildfile
 """
 import json
+import re
 
 from .model import ident, sec_type
 
@@ -120,13 +121,23 @@ def component_cpp(model, c):
         w(f"// ---- Mutex '{mx['name']}': a pthread_mutex_t in /dev/shmem/qcsmx_{mx['name']}, shared with the")
         w(f"//      other components that lock it. {PROTO_HELP[mx['protocol']]}")
         w(f"static pthread_mutex_t *mx_{M} = nullptr;")
-        w(f"static pthread_mutex_t *open_mx_{M}() {{")
-        w(f"    return qcs::shared_mutex(\"/qcsmx_{mx['name']}\", [](pthread_mutexattr_t &a) {{")
-        w(f"        pthread_mutexattr_setprotocol(&a, {PROTO_C[mx['protocol']]});")
-        if mx["protocol"] == "ceiling":
-            w(f"        pthread_mutexattr_setprioceiling(&a, {mx['ceiling']});")
-        w("    });")
-        w("}")
+        if c.get("language") == "c":
+            w(f"static void init_mx_{M}(pthread_mutexattr_t *a) {{")
+            w(f"    pthread_mutexattr_setprotocol(a, {PROTO_C[mx['protocol']]});")
+            if mx["protocol"] == "ceiling":
+                w(f"    pthread_mutexattr_setprioceiling(a, {mx['ceiling']});")
+            w("}")
+            w(f"static pthread_mutex_t *open_mx_{M}() {{")
+            w(f"    return qcs::shared_mutex(\"/qcsmx_{mx['name']}\", init_mx_{M});")
+            w("}")
+        else:
+            w(f"static pthread_mutex_t *open_mx_{M}() {{")
+            w(f"    return qcs::shared_mutex(\"/qcsmx_{mx['name']}\", [](pthread_mutexattr_t &a) {{")
+            w(f"        pthread_mutexattr_setprotocol(&a, {PROTO_C[mx['protocol']]});")
+            if mx["protocol"] == "ceiling":
+                w(f"        pthread_mutexattr_setprioceiling(&a, {mx['ceiling']});")
+            w("    });")
+            w("}")
         w(f"// Critical section: hold '{mx['name']}' for {x['hold_us']} us.")
         w(f"static void lock_{M}() {{")
         w(f"    const uint64_t t0 = comp.lock_begin({i}, \"{mx['name']}\");")
@@ -267,6 +278,7 @@ def component_cpp(model, c):
         w("        if (duty) qcs::busy_wall_us(duty * 100);")
         w("        if (duty < 100) usleep((100 - duty) * 100);")
         w("    }")
+        w("    return nullptr;")
         w("}")
         w("")
 
@@ -484,7 +496,9 @@ def component_cpp(model, c):
     w("        if (qcs::Tune t; comp.tune_pending(t)) apply_tune(t);  // live tuning from the Studio")
     w("        if (rcvid == 0) {  // a pulse")
     w("            if (buf.pulse.code == qcs::kPulseTick) {")
-    w("                " + ("{ std::lock_guard<std::mutex> g(comp.stats_lock()); comp.tick_begin(); }" if pool else "comp.tick_begin();"))
+    lock_a, lock_b = (("comp.stats_lock_c(); ", " comp.stats_unlock_c();") if c.get("language") == "c" else
+                      ("{ std::lock_guard<std::mutex> g(comp.stats_lock()); ", " }"))
+    w("                " + (f"{lock_a}comp.tick_begin();{lock_b}" if pool else "comp.tick_begin();"))
     w(f"                qcs::busy_us(comp.work_us());  // the period's work: {work} us (live-tunable)")
     for x in locks:
         w(f"                lock_{ident(x['mutex'])}();")
@@ -493,7 +507,7 @@ def component_cpp(model, c):
         T = ident(s["to"])
         cond = "" if s["every"] == 1 else f"if (tick % {s['every']} == 0) "
         w(f"                {cond}send_{T}(tick);")
-    w("                " + ("{ std::lock_guard<std::mutex> g(comp.stats_lock()); comp.tick_end(); }" if pool else "comp.tick_end();"))
+    w("                " + (f"{lock_a}comp.tick_end();{lock_b}" if pool else "comp.tick_end();"))
     w("                ++tick;")
     w("            } else if (buf.pulse.code == qcs::kPulseUser) {")
     w("                comp.got_pulse();")
@@ -523,6 +537,70 @@ def component_cpp(model, c):
     return "\n".join(lines) + "\n"
 
 
+# ---- C output -------------------------------------------------------------------------
+def _cast(s, kind):
+    """reinterpret_cast<T>(x) / static_cast<T>(x) -> ((T)(x)), with balanced parentheses."""
+    key = kind + "<"
+    while key in s:
+        i = s.index(key)
+        j = s.index(">(", i)
+        typ = s[i + len(key):j]
+        k, depth = j + 2, 1
+        while depth:
+            depth += {"(": 1, ")": -1}.get(s[k], 0)
+            k += 1
+        inner = s[j + 2:k - 1]
+        typ = "void *" if typ.strip() == "void *" else typ
+        s = s[:i] + f"(({typ})({inner}))" + s[k:]
+    return s
+
+
+C_SUBST = [  # (regex, replacement), in order
+    (r'#include "qcs_runtime.h"', '#include "qcs_c.h"'),
+    (r'static qcs::Component comp\("(\w+)"\);', r'static const char *const QCS_NAME = "\1";'),
+    (r'^int main\(\) \{', 'int main(void) {\n    qcs_init(QCS_NAME);'),
+    (r'\bcomp\.stats_lock_c\(\)', 'qcs_stats_lock()'),
+    (r'\bcomp\.stats_unlock_c\(\)', 'qcs_stats_unlock()'),
+    (r'\bcomp\.tune_pending\((\w+)\)', r'qcs_tune_pending(&\1)'),
+    (r'\bcomp\.tuned\((\w+), ', r'qcs_tuned(&\1, '),
+    (r'\bcomp\.(\w+)\(', r'qcs_\1('),
+    (r'\bqcs::kPulseTick\b', 'QCS_PULSE_TICK'), (r'\bqcs::kPulseUser\b', 'QCS_PULSE_USER'),
+    (r'\bqcs::kPulseTune\b', 'QCS_PULSE_TUNE'), (r'\bqcs::kMsgType\b', 'QCS_MSG_TYPE'),
+    (r'\bqcs::Msg\b', 'qcs_msg_t'), (r'\bqcs::Reply\b', 'qcs_reply_t'), (r'\bqcs::Tune\b', 'qcs_tune_t'),
+    (r'\bqcs::(\w+)\(', r'qcs_\1('),
+    (r'const qcs_msg_t &msg, qcs_reply_t &reply', 'const qcs_msg_t *msg, qcs_reply_t *reply'),
+    (r'on_message\(buf\.msg, reply\)', 'on_message(&buf.msg, &reply)'),
+    (r'apply_tune\(const qcs_tune_t &t\)', 'apply_tune(qcs_tune_t t)'),
+    (r'\b(sched_param|sigevent|itimerspec|_msg_info|_pulse)\b(?= \w+[{;=])', r'struct \1'),
+    (r'^(\s*)(struct _pulse|qcs_msg_t|uint16_t) (\w+);', r'\1\2 \3;'),
+    (r'\b(timer_t \w+)\{\};', r'\1 = 0;'),
+    (r'(\w[\w\s\*]*?) (\w+(?:\[\d+\])?)\{\};', r'\1 \2 = {0};'),
+    (r'(\w[\w\s\*]*?) (\w+)\{([^{}]+)\};', r'\1 \2 = {\3};'),
+    (r'\bnullptr\b', 'NULL'),
+    (r'\bstd::(snprintf|atof|strtod|strlen|memcpy|memset|printf)\b', r'\1'),
+    (r'\bstd::min<[^>]+>\(', 'QCS_MIN('),
+    (r'^static void \*(\w+)\(void \*\) \{', r'static void *\1(void *arg) {\n    (void)arg;'),
+    (r'^static (\w[\w\s\*]*?) (\w+)\(\) \{', r'static \1 \2(void) {'),
+]
+IF_INIT = re.compile(r"^(\s*)if \((.+?); (.+)\)(.*)$")
+DECL = re.compile(r"^[A-Za-z_][\w ]*?[\w\*]\s*\**\s*\w+(\s*=.*)?$")
+
+
+def to_c(cpp):
+    """The generated C++ file as C (QNX calls unchanged; runtime via qcs_c.h)."""
+    out = []
+    for line in cpp.split("\n"):
+        s = _cast(_cast(line, "reinterpret_cast"), "static_cast")
+        for rx, rep in C_SUBST:
+            s = re.sub(rx, rep, s)
+        m = IF_INIT.match(s)
+        if m and DECL.match(m.group(2).strip()):
+            # C++17 "if (T x = f(); cond)" -> "T x = f(); if (cond)"
+            s = f"{m.group(1)}{m.group(2)};\n{m.group(1)}if ({m.group(3)}){m.group(4)}"
+        out.append(s)
+    return "\n".join(out)
+
+
 def external(c):
     """An existing program, not generated code."""
     p = c.get("program") or {}
@@ -536,21 +614,31 @@ def program_name(c):
 
 
 def makefile(model):
-    names = [c["name"] for c in model["components"] if not external(c)]
+    comps = [c for c in model["components"] if not external(c)]
+    names = [c["name"] for c in comps]
+    cs = [c["name"] for c in comps if c.get("language") == "c"]
+    c_rules = ""
+    if cs:
+        c_rules = "\n# Components in C: compiled with qcc, linked with the runtime's C interface (qcs_c.cpp).\n"
+        c_rules += "qcs_c.o: qcs_c.cpp qcs_c.h qcs_runtime.h\n\t$(CXX) $(CXXFLAGS) -c qcs_c.cpp -o qcs_c.o\n"
+        for n in cs:
+            c_rules += f"{n}: {n}.c qcs_c.h qcs_c.o\n\t$(CC) $(CFLAGS) -c {n}.c -o {n}.o\n\t$(CXX) $(CXXFLAGS) -o {n} {n}.o qcs_c.o\n"
     return f"""# Generated by QNX Composer Studio: builds system '{model['system']['name']}'.
 # source ~/qnx800/qnxsdp-env.sh first. For a Raspberry Pi use CPU=aarch64le.
 CPU      ?= x86_64
 CXX      := q++ -Vgcc_nto$(CPU)_cxx
+CC       := qcc -Vgcc_nto$(CPU)
 CXXFLAGS := -std=gnu++20 -O2 -Wall -Wno-unused-function -I.
+CFLAGS   := -std=gnu11 -O2 -Wall -Wno-unused-function -I.
 BINS     := {' '.join(names)}
 
 all: $(BINS)
 
 %: %.cpp qcs_runtime.h
 \t$(CXX) $(CXXFLAGS) -o $@ $<
-
+{c_rules}
 clean:
-\trm -f $(BINS)
+\trm -f $(BINS) *.o
 
 .PHONY: all clean
 """
@@ -707,7 +795,11 @@ def buildfile(model):
 def generate(model):
     files = {}
     for c in model["components"]:
-        if not external(c):
+        if external(c):
+            continue
+        if c.get("language") == "c":
+            files[f"{c['name']}.c"] = to_c(component_cpp(model, c))
+        else:
             files[f"{c['name']}.cpp"] = component_cpp(model, c)
     files["Makefile"] = makefile(model)
     files["start.sh"] = start_sh(model)

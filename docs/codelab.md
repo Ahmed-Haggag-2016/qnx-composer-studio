@@ -169,6 +169,10 @@ Press **↶** (Undo, Ctrl+Z) a few times, or open **History** and click an earli
 
 ---
 
+**Prefer C?** In the component form, set **language** to **C**: the file becomes `filter.c` (built with `qcc`), the custom code is converted (`reply->value = qcs_value();`), and the compile check uses the C compiler. Run it: nothing else changes.
+
+---
+
 ## Step 6a: Calibrate the model from QNX (3 min)
 
 Still in **2 · Client and server**, select `control` and type `qcs::busy_us(300);  // the real control law` into its `on_tick` box: code the model knows nothing about. **Save** and **Run on QNX**. After a few seconds the bar above the simulator table says **⚠ QNX uses more CPU than modelled: control**. Press **📏 Calibrate from QNX**: QNX measured about 470 µs of CPU per period (`CLOCK_THREAD_CPUTIME_ID`) against 150 µs configured, so `control` gets a *measured extra* of about 320 µs. The table shows what that does to the guaranteed bound. **Apply** it: the simulator and the analysis now use what your code really costs.

@@ -257,7 +257,7 @@ const DEFAULTS = {priority: 10, policy: "RR", cpus: [], user: 0, security_type: 
 
 const HOOKS = [
   ["tick", "on_tick(uint64_t tick): every period, after the period's work"],
-  ["message", "on_message(const qcs::Msg &msg, qcs::Reply &reply): for each request (set reply.value)"],
+  ["message", "on_message(msg, reply): for each request (set reply.value in C++, reply->value in C)"],
   ["pulse", "on_pulse(int value): for each pulse received"],
   ["write", "io_write: `data` holds what was written to the resource manager"],
   ["init", "main(): once, after setup and before the event loop"],
@@ -300,6 +300,10 @@ function renderForm() {
       ${field("description", "description", "text")}
       ${field("priority", "priority", "number", {min: 1, max: 254, hint: "1–254 · >63 needs the priority ability"})}
       ${field("policy", "policy", "select", {options: ["FIFO", "RR", "OTHER"]})}
+      <div class="row"><label for="f_lang">language</label><select id="f_lang" data-lang>
+        <option value="cpp"${(c.language || "cpp") !== "c" ? " selected" : ""}>C++ (${esc(c.name || "name")}.cpp)</option>
+        <option value="c"${c.language === "c" ? " selected" : ""}>C (${esc(c.name || "name")}.c)</option></select>
+        <span class="hint">generated code; the QNX calls are the same C APIs</span></div>
       <div class="row"><label>CPUs (runmask)</label>${Array.from({length: ncpu}, (_, k) =>
         `<label style="width:auto"><input type="checkbox" data-cpu="${k}"${(c.cpus || []).includes(k) ? " checked" : ""}> ${k}</label>`).join(" ")}
         <span class="hint">none = any CPU</span></div>
@@ -352,7 +356,9 @@ function renderForm() {
       ${field("busy %", "load.duty_pct", "number", {min: 1, max: 100})}
     </fieldset>
     <fieldset><legend>custom C++ code</legend>
-      <div class="codehint">Available: <code>comp.log(level, fmt, ...)</code>, <code>comp.set_value(v, "label")</code>, <code>comp.value()</code>, <code>qcs::busy_us(us)</code></div>
+      <div class="codehint">${c.language === "c"
+        ? `In C: <code>qcs_log(level, fmt, ...)</code>, <code>qcs_set_value(v, "label")</code>, <code>qcs_value()</code>, <code>qcs_busy_us(us)</code>; in on_message, <code>msg-&gt;</code> and <code>reply-&gt;</code> are pointers`
+        : `Available: <code>comp.log(level, fmt, ...)</code>, <code>comp.set_value(v, "label")</code>, <code>comp.value()</code>, <code>qcs::busy_us(us)</code>`}</div>
       <div class="cc-status" id="cc_status"></div>
       ${HOOKS.map(([k, d]) => `<div class="codehint">${esc(d)}</div><textarea class="code" spellcheck="false" data-code="${k}">${esc((c.code || {})[k] || "")}</textarea><div class="cc" id="cc_${k}"></div>`).join("")}
     </fieldset>
@@ -479,6 +485,21 @@ function bindForm() {
       draftDirty();
     };
   });
+  // Language: convert the custom code too (the runtime's C and C++ names, pointer vs reference).
+  const lang = p.querySelector("[data-lang]");
+  if (lang) lang.onchange = () => {
+    const to = lang.value, code = c().code = c().code || {};
+    const toC = t => t.replace(/\bcomp\.(\w+)\(/g, "qcs_$1(").replace(/\bqcs::kPulse(\w+)/g, (m, x) => "QCS_PULSE_" + x.toUpperCase())
+      .replace(/\bqcs::(\w+)\(/g, "qcs_$1(").replace(/\breply\./g, "reply->").replace(/\bmsg\./g, "msg->")
+      .replace(/\bnullptr\b/g, "NULL").replace(/\bstd::(snprintf|atof|strtod|printf)\b/g, "$1");
+    const toCpp = t => t.replace(/\bqcs_(busy_us|busy_wall_us|open_peer|cpu_ns)\(/g, "qcs::$1(").replace(/\bqcs_(\w+)\(/g, "comp.$1(")
+      .replace(/\breply->/g, "reply.").replace(/\bmsg->/g, "msg.").replace(/\bNULL\b/g, "nullptr");
+    for (const k of Object.keys(code)) if (code[k]) code[k] = (to === "c" ? toC : toCpp)(code[k]);
+    c().language = to;
+    draft.dirty = true;
+    renderForm();
+    scheduleCompile();
+  };
   p.querySelectorAll("[data-cpu]").forEach(cb => cb.onchange = () => {
     const k = +cb.dataset.cpu, cur = new Set(c().cpus || []);
     cb.checked ? cur.add(k) : cur.delete(k);
@@ -524,7 +545,7 @@ let ccTimer = null, ccSeq = 0;
 function scheduleCompile(delay = 700) {
   clearTimeout(ccTimer);
   const st = $("cc_status");
-  if (st) { st.className = "cc-status busy"; st.textContent = "checking with q++…"; }
+  if (st) { st.className = "cc-status busy"; st.textContent = "checking with the QNX compiler…"; }
   ccTimer = setTimeout(compileDraft, delay);
 }
 async function compileDraft() {
@@ -1180,7 +1201,7 @@ $("code").oninput = () => {
 // Hand-edited component file: compile it with q++ as you type.
 let fccTimer = null, fccSeq = 0;
 function scheduleFileCompile() {
-  const comp = fileSel.endsWith(".cpp") ? fileSel.slice(0, -4) : "";
+  const comp = fileSel.endsWith(".cpp") ? fileSel.slice(0, -4) : fileSel.endsWith(".c") ? fileSel.slice(0, -2) : "";
   if (!comp) { $("fcc").textContent = ""; return; }
   $("fcc").className = "cc-status busy"; $("fcc").textContent = "checking with q++…";
   clearTimeout(fccTimer);

@@ -175,7 +175,7 @@ def compile_component(raw, name):
     carry the hook name and the line number inside that hook."""
     m = M.normalize(raw)
     files, _, edited = build_files(m)
-    fname = f"{name}.cpp"
+    fname = f"{name}.c" if f"{name}.c" in files else f"{name}.cpp"
     if fname not in files:
         return {"ok": False, "error": f"no component '{name}'"}
     env = qnx_env()
@@ -196,7 +196,9 @@ def compile_component(raw, name):
         src = Path(d) / fname
         src.write_text(text)
         # q++ ignores -fsyntax-only and links anyway, so compile to an object file.
-        r = subprocess.run(["q++", "-Vgcc_ntox86_64_cxx", "-std=gnu++20", "-c", "-O0", "-Wall", "-Wextra",
+        cc = (["qcc", "-Vgcc_ntox86_64", "-std=gnu11"] if fname.endswith(".c") else
+              ["q++", "-Vgcc_ntox86_64_cxx", "-std=gnu++20"])
+        r = subprocess.run(cc + ["-c", "-O0", "-Wall", "-Wextra",
                             "-Wno-unused-function", "-Wno-unused-parameter", f"-I{RUNTIME}", str(src),
                             "-o", str(Path(d) / "out.o")],
                            env=env, capture_output=True, text=True, timeout=30)
@@ -304,6 +306,8 @@ class Job:
         for name, text in c["files"].items():
             (out / name).write_text(text)
         (out / "qcs_runtime.h").write_text(c["runtime"])
+        for f in ("qcs_c.h", "qcs_c.cpp"):  # the C interface, for components in C
+            (out / f).write_text((RUNTIME / f).read_text())
         (out / "model.json").write_text(json.dumps(m, indent=2))
         self.say(f"1/4 generated {len(c['files'])} files in work/{sysn}/" +
                  (f" ({', '.join(c['edited'])} edited by hand)" if c["edited"] else ""))
@@ -745,8 +749,9 @@ def tune(raw, quiet=False):
         if codegen.external(x):
             rebuild.append({"component": n, "fields": ["existing program: Run on QNX restarts it with the new settings"]})
             continue
-        if f"{n}.cpp" in edited and "apply_tune" not in m["overrides"].get(f"{n}.cpp", ""):
-            rebuild.append({"component": n, "fields": [f"{n}.cpp is edited by hand without apply_tune()"]})
+        src = f"{n}.c" if x.get("language") == "c" else f"{n}.cpp"
+        if src in edited and "apply_tune" not in m["overrides"].get(src, ""):
+            rebuild.append({"component": n, "fields": [f"{src} is edited by hand without apply_tune()"]})
             continue
         t, srv, ld = x["timer"], x["server"], x["load"]
         period = t["period_us"] if old[n]["timer"]["period_us"] and t["period_us"] else old[n]["timer"]["period_us"]

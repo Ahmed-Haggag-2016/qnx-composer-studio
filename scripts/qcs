@@ -98,7 +98,8 @@ def generate(a):
     files = codegen.generate(m)
     for name, text in files.items():
         (out / name).write_text(text)
-    (out / "qcs_runtime.h").write_text((ROOT / "runtime" / "qcs_runtime.h").read_text())
+    for f in ("qcs_runtime.h", "qcs_c.h", "qcs_c.cpp"):
+        (out / f).write_text((ROOT / "runtime" / f).read_text())
     print(f"wrote {len(files) + 1} files to {out}/ (build: source qnxsdp-env.sh && make -C {out})")
     return 0
 

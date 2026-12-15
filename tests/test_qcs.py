@@ -92,6 +92,29 @@ class WorkerPool(unittest.TestCase):
         self.assertTrue(any(f["rule"] == "pool-sends" for f in V.validate(M.normalize(raw))))
 
 
+class CLanguage(unittest.TestCase):
+    def test_every_example_generates_c(self):
+        for p in TEMPLATES:
+            raw = json.loads(p.read_text())["model"]
+            for c in raw["components"]:
+                c["language"] = "c"
+                c["code"] = {}
+            m = M.normalize(raw)
+            files = codegen.generate(m)
+            for c in m["components"]:
+                if codegen.external(c):
+                    continue
+                src = files[f"{c['name']}.c"]
+                self.assertNotIn(f"{c['name']}.cpp", files)
+                self.assertIn('#include "qcs_c.h"', src)
+                self.assertIn("qcs_init(QCS_NAME);", src)
+                for cxx in ("qcs::", "nullptr", "reinterpret_cast", "static_cast", "std::", "comp.", "{};"):
+                    self.assertNotIn(cxx, src, f"{p.name} {c['name']}.c still has {cxx}")
+            mk = files["Makefile"]
+            self.assertIn("qcc -Vgcc_nto$(CPU)", mk)
+            self.assertIn("qcs_c.o", mk)
+
+
 class Policy(unittest.TestCase):
     def test_merge_removes_recorded_component_rules(self):
         rec = ("type default_rules;\ntype user_root_t;\ntype qcs_brake_t;\n\n# === Rules for type qcs_brake_t ============\n"
