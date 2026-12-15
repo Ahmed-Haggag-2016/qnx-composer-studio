@@ -291,14 +291,28 @@ void names_json(std::string &s) {
     appendf(s, "],\"shm_total\":%u", count);
 }
 
+// Our own cost: CPU time of each "get" (this monitor is platform load at priority 60
+// for everything below it; the Studio adds it to the analysis).
+double g_get_cpu_us = 0, g_get_cpu_max_us = 0;
+
 std::string snapshot() {
     rescan();
     std::string s;
     s.reserve(16384);
     const uint64_t now = qcs::now_ms();
     const uint64_t wall = now_ns();
-    appendf(s, "{\"now\":%llu,\"cpus\":%u,", static_cast<unsigned long long>(now), _syspage_ptr->num_cpu);
-    system_json(s, wall);
+    appendf(s, "{\"now\":%llu,\"cpus\":%u,\"monitor\":{\"prio\":60,\"get_cpu_us\":%.1f,\"get_cpu_max_us\":%.1f},",
+            static_cast<unsigned long long>(now), _syspage_ptr->num_cpu, g_get_cpu_us, g_get_cpu_max_us);
+    // System-wide totals walk every process in /proc: the costly part of a snapshot,
+    // and this monitor runs at priority 60. Recompute them at most every 2 s.
+    static std::string sys_cache;
+    static uint64_t sys_at = 0;
+    if (sys_cache.empty() || wall - sys_at > 2000000000ull) {
+        sys_cache.clear();
+        system_json(sys_cache, wall);
+        sys_at = wall;
+    }
+    s += sys_cache;
     names_json(s);
     s += ",\"components\":[";
     bool first = true;
@@ -373,7 +387,19 @@ std::string snapshot() {
             });
         }
         s += ']';
-        if (alive) resources_json(s, st.pid);
+        if (alive) {
+            // Kernel resources change slowly and are costly to read (connections one by
+            // one): refreshed every 2 s per process.
+            static std::map<pid_t, std::pair<uint64_t, std::string>> res_cache;
+            auto &rc = res_cache[st.pid];
+            if (rc.second.empty() || wall - rc.first > 2000000000ull) {
+                rc.second.clear();
+                resources_json(rc.second, st.pid);
+                rc.first = wall;
+            }
+            s += rc.second;
+            if (res_cache.size() > 64) res_cache.clear();
+        }
         s += ",\"events\":[";
         uint32_t head = m.shm->head.load(std::memory_order_acquire);
         bool ef = true;
@@ -629,11 +655,16 @@ bool serve(int c, std::string &buf) {
         std::string line = buf.substr(0, pos);
         buf.erase(0, pos + 1);
         if (!line.empty() && line.back() == '\r') line.pop_back();
+        const uint64_t c0 = qcs::cpu_ns();
         std::string out = line == "get"                   ? snapshot()
                           : line == "stopall"             ? stopall()
                           : line == "scan"                ? scan()
                           : line.compare(0, 5, "tune ") == 0 ? tune(line)
                                                             : "error unknown command\n";
+        if (line == "get") {
+            g_get_cpu_us = static_cast<double>(qcs::cpu_ns() - c0) / 1e3;
+            g_get_cpu_max_us = std::max(g_get_cpu_max_us, g_get_cpu_us);
+        }
         if (send(c, out.data(), out.size(), 0) < 0) return false;
     }
     return true;

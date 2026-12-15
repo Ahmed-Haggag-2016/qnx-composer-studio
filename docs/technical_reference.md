@@ -103,6 +103,18 @@ JSON. Every field has a default (see [`host/composer/model.py`](../host/composer
 
 `host/static/report.js` `REPORT.build()` writes the report in the browser, from the checked model, the findings, the generated files (as built, hand edits included), the simulation, `RTA.analyse()`, the live snapshot (only if this system runs) and `GET /api/report-info` (git commit, `q++ -V`, `uname` of host and target, image mode, policy probes and comparison, which system the secure image enforces). Hashes use `crypto.subtle` SHA-256 over the same text the build writes to `work/<system>/`, so `sha256sum work/<system>/*` must match. Probe results only appear when the secure image enforces this system's policy. The Studio keeps what runs in `work/.running.json`, so a restarted Studio still knows the running system and its probes.
 
+## 4b6. Kernel costs and platform load
+
+`runtime/qcs_bench.cpp` (`POST /api/bench`), all threads on CPU0 at priorities 200–250:
+
+| Measured | How | Model field (`system.overheads`) | Used as |
+|---|---|---|---|
+| MsgSend round trip | 3000 × 0-byte `MsgSend` between two threads | `msg_us` | cost of each send/reply (default 3 µs) |
+| pulse | `MsgSendPulse` at 200 → `MsgReceive` returning at 201, `ClockCycles` in the pulse | `pulse_us`; p50 → `switch_us` | handling a pulse (default 5 µs); two context switches per job |
+| release jitter | 3000 pulses of a 1 ms timer; each assigned to its expiry by time (QNX doesn't queue a second timer pulse while one is pending), then residuals from a least-squares line | `jitter_us` | each release up to J late: added to the own response and to every interferer's window `⌈(r + J + T − C)/T⌉·C`; in the simulator, a deterministic per-release delay ≤ J |
+
+`qcs_monitor` reports its own CPU per `get` (`monitor.get_cpu_us`, `get_cpu_max_us`). "Use in the model" adds it as `system.background: [{name, priority 60, period_us 250000, work_us}]`, a burst the analysis (not the simulator: it models your system) counts for everything at priority ≤ 60 on its CPUs. To keep it small the monitor recomputes system totals and kernel resources every 2 s (worst snapshot 2.3 → 0.5 ms). Both analyses (JS, Python) treat these identically; `tests/rta_cases.json` includes 200 models with kernel costs, and `tests/fuzz_rta.js` checks bound ≥ simulation with random costs (5,625 cases, none below).
+
 ## 4b5. Import from QNX
 
 `scan` in `qcs_monitor` (about 1.2 s; it was checked not to cause misses) and `host/composer/importer.py`:

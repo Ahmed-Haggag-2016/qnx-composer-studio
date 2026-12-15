@@ -15,10 +15,16 @@
 const SIM = (() => {
   const DT = 10;          // µs per step
   const RR_SLICE = 4000;  // µs, QNX default round-robin time slice
-  const PULSE_US = 5;     // cost of handling a pulse
-  const STEP_SEND_US = 3; // kernel cost of a send/reply pair (very rough)
+  // Kernel costs (model.system.overheads, measured by qcs_bench) or these defaults.
 
   function simulate(model, horizonMs = 200) {
+    const ov = (model.system && model.system.overheads) || {};
+    const PULSE_US = ov.pulse_us ?? 5;       // handling a pulse
+    const STEP_SEND_US = ov.msg_us ?? 3;     // a send/reply pair
+    const SW = ov.switch_us || 0;            // one context switch (two per job)
+    const J = ov.jitter_us || 0;             // timer release jitter
+    // Each release lands up to J late, the same pseudo-random way every run.
+    const late = (ci, k) => { if (!J) return 0; const x = Math.sin(ci * 12.9898 + k * 78.233) * 43758.5453; return Math.floor((x - Math.floor(x)) * J / DT) * DT; };
     const comps = model.components || [];
     const ncpu = Math.max(1, (model.system && model.system.cpus) || 2);
     const all = (1 << ncpu) - 1;
@@ -145,7 +151,7 @@ const SIM = (() => {
         if (s.unlock) { if (mutexes[s.unlock]) release(mutexes[s.unlock], now); continue; }
         if (s.pulse) {
           const tgt = byName[s.pulse];
-          if (tgt) deliver(tgt, {type: "pulse", prio: t.prio, runPrio: t.prio, left: PULSE_US, steps: []}, now);
+          if (tgt) deliver(tgt, {type: "pulse", prio: t.prio, runPrio: t.prio, left: PULSE_US + 2 * SW, steps: []}, now);
           continue;
         }
         if (s.send) {
@@ -154,7 +160,7 @@ const SIM = (() => {
           const sc = comps[tgt.comp];
           const pi = sc.server.priority_inheritance;
           deliver(tgt, {type: "req", client: t, prio: t.prio, runPrio: pi ? t.prio : sc.priority,
-                        left: (sc.server.reply_work_us || 0) + (sc.server.extra_us || 0) + STEP_SEND_US, steps: []}, now);
+                        left: (sc.server.reply_work_us || 0) + (sc.server.extra_us || 0) + STEP_SEND_US + 2 * SW, steps: []}, now);
           t.state = "blocked";
           t.blockedOn = tgt.name;
           t.blockStart = now;
@@ -203,9 +209,9 @@ const SIM = (() => {
     for (let now = 0; now < horizon; now += DT) {
       // 1. Timer releases.
       comps.forEach((c, ci) => {
-        while (now >= nextRelease[ci]) {
+        while (now >= nextRelease[ci] + late(ci, stats[ci].releases)) {
           const t = byName[c.name];
-          const steps = [{work: c.timer.work_us + (c.timer.extra_us || 0)}];
+          const steps = [{work: c.timer.work_us + (c.timer.extra_us || 0) + 2 * SW}];
           for (const l of c.locks || []) steps.push({lock: l.mutex, hold: l.hold_us});
           for (const s of c.sends) {
             const n = stats[ci].releases;

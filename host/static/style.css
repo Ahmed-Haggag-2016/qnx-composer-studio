@@ -182,3 +182,5 @@ button#calbtn { border-color: #58a6ff; color: #79c0ff; }
 #scanbox table td, #scanbox table th { font-size: 12px; }
 #scanbox tr.sys td { color: var(--dim); }
 .lesson details { margin-top: 4px; font-size: 12px; } .lesson details ul { margin: 4px 0 0 18px; padding: 0; } .lesson summary { cursor: pointer; color: var(--accent); }
+.ovrow { display: inline-flex; gap: 4px; flex-wrap: wrap; } .ovrow label { width: auto; font-size: 11px; color: var(--dim); display: inline-flex; flex-direction: column; }
+.ovrow input { width: 52px; }

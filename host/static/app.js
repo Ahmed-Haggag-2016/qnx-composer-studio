@@ -221,6 +221,10 @@ function renderForm() {
   let h = `<h2>System</h2>
     <div class="row"><label>name</label><input type="text" data-sys="name" value="${esc(s.name || "")}"><span class="hint">applied when you leave the field</span></div>
     <div class="row"><label>CPUs</label><input type="number" data-sys="cpus" min="1" max="8" value="${s.cpus || 2}"><span class="hint">the QEMU VM has 2</span></div>
+    <div class="row"><label title="Kernel costs used by the simulator and the analysis (⏱ Measure kernel costs in the QNX tab)">kernel costs</label>
+      <span class="ovrow">${[["msg_us", "MsgSend", 3], ["pulse_us", "pulse", 5], ["jitter_us", "jitter", 0], ["switch_us", "switch", 0]].map(([k, t, d]) =>
+        `<label title="${t} (µs), default ${d}">${t}<input type="number" min="0" step="0.1" data-ov="${k}" value="${((s.overheads || {})[k] ?? "")}" placeholder="${d}"></label>`).join("")}</span></div>
+    ${s.overheads && s.overheads.source ? `<div class="hint" style="margin:-4px 0 6px 0">${esc(s.overheads.source)}</div>` : ""}
     <h2>Mutexes <span class="hint" style="text-transform:none;letter-spacing:0">shared pthread_mutex_t · applied on change</span></h2>
     ${(model.mutexes || []).map((mx, i) => `<div class="send mx">
       <input type="text" data-mx="${i}" data-k="name" value="${esc(mx.name)}" title="name">
@@ -337,6 +341,14 @@ function bindForm() {
     model.system[k] = k === "cpus" ? Math.max(1, +inp.value || 1) : inp.value;
     commit(`system ${k} → ${inp.value}`);
     if (k === "cpus") renderForm();
+  });
+  p.querySelectorAll("[data-ov]").forEach(inp => inp.onchange = () => {
+    const ov = model.system.overheads = Object.assign({}, model.system.overheads || {});
+    if (inp.value === "") delete ov[inp.dataset.ov]; else ov[inp.dataset.ov] = Math.max(0, +inp.value);
+    delete ov.source;  // edited by hand
+    if (!Object.keys(ov).length) delete model.system.overheads;
+    commit(`kernel cost ${inp.dataset.ov} → ${inp.value || "default"}`);
+    renderForm();
   });
   p.querySelectorAll("[data-mx]").forEach(inp => inp.onchange = () => {
     const mx = model.mutexes[+inp.dataset.mx], k = inp.dataset.k, old = mx.name;
@@ -713,6 +725,33 @@ function renderSimTable() {
   $("simtable").innerHTML = h;
   renderProof(rta);
 }
+
+// ---- kernel costs measured on the target (qcs_bench) --------------------------------
+$("benchbtn").onclick = async () => {
+  const box = $("benchbox");
+  box.hidden = false;
+  box.innerHTML = "running qcs_bench on the target (about 10 s)…";
+  const d = await (await fetch("/api/bench", {method: "POST"})).json();
+  if (d.error) { box.innerHTML = `<span class="bad">${esc(d.error)}</span>`; return; }
+  const row = (k, label, what) => { const x = d[k]; return `<tr><td style="text-align:left">${label}<div class="hint">${what}</div></td><td>${x.min.toFixed(2)}</td><td>${x.p50.toFixed(2)}</td><td>${x.p99.toFixed(2)}</td><td>${x.p999.toFixed(2)}</td><td>${x.max.toFixed(2)}</td></tr>`; };
+  box.innerHTML = `<div class="hint">${esc(d.target)} · image: ${esc(d.mode || "?")} · µs, ${d.msg.n} samples each</div>
+    <table class="t"><tr><th>cost</th><th>min</th><th>p50</th><th>p99</th><th>p99.9</th><th>max</th></tr>
+    ${row("msg", "MsgSend round trip", "0-byte message, two threads on one CPU")}${row("pulse", "pulse → receiving thread", "delivery + preemption + context switch")}${row("jitter", "timer release jitter", "1 ms timer, from a fitted line")}
+    ${d.monitor ? `<tr><td style="text-align:left">qcs_monitor per snapshot<div class="hint">platform load at priority 60, every 0.5 s (counted every 0.25 s)</div></td><td colspan="4"></td><td>${d.monitor.get_cpu_max_us.toFixed(0)}</td></tr>` : ""}</table>
+    <div class="secbar" style="margin-top:6px"><button class="small primary" data-use="p99">Use p99 in the model</button><button class="small" data-use="max">Use the worst case</button><button class="small" id="benchclose">Close</button>
+      <span class="hint">the simulator and the guaranteed bound then include them</span></div>`;
+  $("benchclose").onclick = () => { box.hidden = true; };
+  box.querySelectorAll("[data-use]").forEach(b => b.onclick = () => {
+    const w = b.dataset.use, r1 = x => Math.round(x * 10) / 10;
+    model.system.overheads = {msg_us: r1(d.msg[w]), pulse_us: r1(d.pulse[w]), jitter_us: Math.ceil(d.jitter[w]), switch_us: r1(d.pulse.p50),
+                              source: `measured by qcs_bench (${w === "p99" ? "99th percentile" : "worst case"}) on ${d.target.split(" ").slice(0, 3).join(" ")}, ${new Date().toISOString().slice(0, 16).replace("T", " ")}`};
+    if (d.monitor && d.monitor.get_cpu_max_us)
+      model.system.background = [{name: "qcs_monitor", priority: 60, period_us: 250000, work_us: Math.ceil(d.monitor.get_cpu_max_us), cpus: []}];
+    commit(`kernel costs from QNX (${w})`);
+    renderForm();
+    box.hidden = true;
+  });
+};
 
 // ---- import from QNX: a running system becomes a model ------------------------------
 $("scanbtn").onclick = async () => {

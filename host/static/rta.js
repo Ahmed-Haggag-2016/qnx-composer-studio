@@ -40,13 +40,16 @@ const RTA = (() => {
     const by = Object.fromEntries(comps.map(c => [c.name, c]));
     const mask = c => (c.cpus && c.cpus.length ? c.cpus.reduce((m, x) => m | (1 << x), 0) & all : all) || all;
     const bits = m => { let n = 0; for (; m; m &= m - 1) n++; return n; };
-    const DT = 10, PULSE_US = 5, SEND_US = 3;
+    // Kernel costs: measured on the target with "⏱ Measure kernel costs" (qcs_bench), or
+    // the built-in defaults. J: release jitter of every timer; SW: one context switch.
+    const ov = (model.system && model.system.overheads) || {};
+    const DT = 10, PULSE_US = ov.pulse_us ?? 5, SEND_US = ov.msg_us ?? 3, J = ov.jitter_us || 0, SW = ov.switch_us || 0;
     const q = x => Math.ceil((x || 0) / DT) * DT;         // rounded up to a step
-    const serveCost = sv => q((sv.server.reply_work_us || 0) + (sv.server.extra_us || 0) + SEND_US) + DT;
+    const serveCost = sv => q((sv.server.reply_work_us || 0) + (sv.server.extra_us || 0) + SEND_US + 2 * SW) + DT;
     const isServer = sv => sv && sv.server && sv.server.enabled;
     const mxBy = Object.fromEntries((model.mutexes || []).map(m => [m.name, m]));
     const holds = c => (c.locks || []).filter(l => mxBy[l.mutex]).reduce((a, l) => a + q(l.hold_us) + DT, 0);
-    const ownC = c => q(((c.timer || {}).work_us || 0) + ((c.timer || {}).extra_us || 0)) + DT + holds(c);
+    const ownC = c => q(((c.timer || {}).work_us || 0) + ((c.timer || {}).extra_us || 0) + 2 * SW) + DT + holds(c);
 
     // Everything that competes for CPUs: periodic components (with their server-side
     // work charged to the client) and load threads (busy duty% of each 10 ms).
@@ -55,17 +58,22 @@ const RTA = (() => {
       if (c.policy === "OTHER") continue;
       const t = c.timer || {};
       if (t.period_us) {
-        jobs.push({name: c.name, prio: c.priority, mask: mask(c), T: t.period_us, C: ownC(c), kind: "task"});
+        jobs.push({name: c.name, prio: c.priority, mask: mask(c), T: t.period_us, C: ownC(c), kind: "task", J});
         // Holding a ceiling mutex runs at the ceiling: higher-priority work for whoever is below it.
         for (const l of c.locks || []) {
           const mx = mxBy[l.mutex];
           if (mx && mx.protocol === "ceiling" && mx.ceiling > c.priority)
-            jobs.push({name: `${c.name} holding ${mx.name}`, prio: mx.ceiling, mask: mask(c), T: t.period_us, C: q(l.hold_us) + DT, kind: "ceiling", lockOf: c.name});
+            jobs.push({name: `${c.name} holding ${mx.name}`, prio: mx.ceiling, mask: mask(c), T: t.period_us, C: q(l.hold_us) + DT + 2 * SW, kind: "ceiling", lockOf: c.name, J});
         }
       }
       for (let k = 0; k < ((c.load && c.load.threads) || 0); k++)
-        jobs.push({name: c.name + "·load", prio: c.load.priority, mask: mask(c), T: 10000, C: q(c.load.duty_pct * 100) + DT, kind: "load"});
+        jobs.push({name: c.name + "·load", prio: c.load.priority, mask: mask(c), T: 10000, C: q(c.load.duty_pct * 100) + DT + 2 * SW, kind: "load", J: 0});
     }
+    // Platform load the model doesn't own (e.g. qcs_monitor), measured on the target:
+    // a burst of `work_us` at `priority` every `period_us` on its CPUs.
+    for (const b of (model.system && model.system.background) || [])
+      jobs.push({name: b.name, prio: b.priority, mask: (b.cpus && b.cpus.length ? b.cpus.reduce((m, x) => m | (1 << x), 0) & all : all) || all,
+                 T: b.period_us, C: q(b.work_us) + DT, kind: "platform", J: 0});
     // Requests served for others run at the client's priority (inheritance on) or the
     // server's (off): model them as part of the client's demand, at that priority.
     for (const c of comps) {
@@ -76,13 +84,13 @@ const RTA = (() => {
         if (!sv) continue;
         const T = t.period_us * Math.max(1, s.every);
         if (s.kind === "pulse") {
-          jobs.push({name: `${sv.name}←${c.name} pulse`, prio: c.priority, mask: mask(sv), T, C: q(PULSE_US) + DT, kind: "pulse", owner: sv.name});
+          jobs.push({name: `${sv.name}←${c.name} pulse`, prio: c.priority, mask: mask(sv), T, C: q(PULSE_US + 2 * SW) + DT, kind: "pulse", owner: sv.name, J});
           continue;
         }
         if (!isServer(sv)) continue;
         const pi = sv.server.priority_inheritance;
         jobs.push({name: `${sv.name}←${c.name}`, prio: pi ? c.priority : sv.priority, mask: mask(sv),
-                   T, C: serveCost(sv), kind: "serve", client: c.name, owner: sv.name});
+                   T, C: serveCost(sv), kind: "serve", client: c.name, owner: sv.name, J});
       }
     }
 
@@ -115,7 +123,7 @@ const RTA = (() => {
         let r = C0 + B0;
         for (let it = 0; it < 2000 && r <= limit; it++) {
           let I = 0;
-          for (const j of hp) I += Math.ceil((r + j.T - j.C) / j.T) * j.C;  // with carry-in (jitter up to T - C)
+          for (const j of hp) I += Math.ceil((r + j.T - j.C + j.J) / j.T) * j.C;  // with carry-in (up to T - C) and release jitter
           const next = C0 + B0 + Math.floor(I / bits(msk));
           if (next === r) return {r, hp: hp.length};
           r = next;
@@ -137,7 +145,8 @@ const RTA = (() => {
         B = Math.max(B, solve(j.C, 0, j.prio, mi, x => mine(x) || x === j || sameClient(x, j)).r);
       const own = solve(ownC(c), B, c.priority, mi, mine);
       // A period that isn't a whole number of 10 µs steps is released up to one step early.
-      let R = own.r + (t.period_us % DT ? DT : 0), C = ownC(c), hpN = own.hp;
+      // Its own release can be up to J late (measured timer jitter).
+      let R = own.r + (t.period_us % DT ? DT : 0) + J, C = ownC(c), hpN = own.hp;
       let reason = isFinite(R) ? "" : `its CPUs are overloaded by work at its priority or above, e.g. ${own.top}`;
 
       // Each mutex we lock: we may find it held by a lower (or equal) priority user, who
@@ -171,7 +180,7 @@ const RTA = (() => {
         let w = low;
         for (let it = 0; it < 1000 && w <= limit; it++) {
           let next = low;
-          for (const h of high) next += Math.ceil((w + h.T - h.C) / h.T) * h.C;
+          for (const h of high) next += Math.ceil((w + h.T - h.C + J) / h.T) * h.C;
           if (next === w) break;
           w = next;
         }

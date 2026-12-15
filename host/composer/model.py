@@ -106,6 +106,27 @@ def normalize(model):
         mx["ceiling"] = _int(mx["ceiling"], 0, 0, 255)
         out["mutexes"].append(mx)
     out["system"]["cpus"] = _int(out["system"]["cpus"], 2, 1, 32)
+    # Kernel costs measured on the target (⏱ Measure kernel costs); absent = built-in defaults.
+    ov = (m.get("system") or {}).get("overheads") if isinstance(m.get("system"), dict) else None
+    if isinstance(ov, dict):
+        clean = {}
+        for k in ("msg_us", "pulse_us", "jitter_us", "switch_us"):
+            try:
+                if ov.get(k) is not None:
+                    clean[k] = max(0.0, min(100000.0, float(ov[k])))
+            except (TypeError, ValueError):
+                pass
+        if ov.get("source"):
+            clean["source"] = str(ov["source"])[:200]
+        if clean:
+            out["system"]["overheads"] = clean
+    # Platform load measured on the target (e.g. qcs_monitor): analysis only.
+    bg = (m.get("system") or {}).get("background") if isinstance(m.get("system"), dict) else None
+    if isinstance(bg, list):
+        out["system"]["background"] = [
+            {"name": str(b.get("name", "platform"))[:40], "priority": _int(b.get("priority"), 10, 1, 255),
+             "period_us": _int(b.get("period_us"), 100000, 100), "work_us": _int(b.get("work_us"), 0, 0),
+             "cpus": [_int(x, 0) for x in (b.get("cpus") or [])]} for b in bg if isinstance(b, dict)][:16]
     out["system"]["name"] = safe_name(out["system"]["name"])
     for i, c in enumerate(m.get("components") or []):
         n = _merge(DEFAULT_COMPONENT, c)

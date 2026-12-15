@@ -80,6 +80,10 @@
       <textarea id="code" spellcheck="false"></textarea>
     </div>
     <div class="pane" id="p-qnx" hidden>
+      <h2>Kernel costs</h2>
+      <div class="secbar"><button class="small" id="benchbtn" title="Run qcs_bench on the target (about 10 s, above every application priority): MsgSend round trip, pulse delivery and context switch, timer release jitter. Then use them in the model, so the simulator and the guaranteed bound include them.">⏱ Measure kernel costs</button>
+        <span class="hint" id="benchhint">what the model otherwise assumes: MsgSend 3 µs, pulse 5 µs, no jitter, free context switches</span></div>
+      <div id="benchbox" hidden></div>
       <h2>Import from QNX</h2>
       <div class="secbar"><button class="small" id="scanbtn" title="Read every process on the QNX target (threads, priorities, runmasks, CPU use over 1 s, channels, timers, connections, registered names) and turn the ones you pick into a model">⇩ Import a running system…</button>
         <span class="hint" id="scanhint">works on any process, not only the Studio's</span></div>

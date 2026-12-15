@@ -6,7 +6,7 @@ See docs/technical_reference.md §4b for the method."""
 import math
 
 INF = math.inf
-DT, PULSE_US, SEND_US = 10, 5, 3
+DT = 10
 
 
 def _q(x):
@@ -22,6 +22,10 @@ def _bits(m):
 
 
 def analyse(model):
+    ov = (model.get("system") or {}).get("overheads") or {}
+    PULSE_US = ov.get("pulse_us", 5) if ov.get("pulse_us") is not None else 5
+    SEND_US = ov.get("msg_us", 3) if ov.get("msg_us") is not None else 3
+    J, SW = ov.get("jitter_us") or 0, ov.get("switch_us") or 0
     comps = model.get("components") or []
     ncpu = max(1, (model.get("system") or {}).get("cpus") or 2)
     allm = (1 << ncpu) - 1
@@ -36,7 +40,7 @@ def analyse(model):
         return allm
 
     def serve_cost(sv):
-        return _q((sv["server"].get("reply_work_us") or 0) + (sv["server"].get("extra_us") or 0) + SEND_US) + DT
+        return _q((sv["server"].get("reply_work_us") or 0) + (sv["server"].get("extra_us") or 0) + SEND_US + 2 * SW) + DT
 
     def is_server(sv):
         return bool(sv and sv.get("server") and sv["server"].get("enabled"))
@@ -48,7 +52,7 @@ def analyse(model):
 
     def own_c(c):
         t = c.get("timer") or {}
-        return _q((t.get("work_us") or 0) + (t.get("extra_us") or 0)) + DT + holds(c)
+        return _q((t.get("work_us") or 0) + (t.get("extra_us") or 0) + 2 * SW) + DT + holds(c)
 
     jobs = []
     for c in comps:
@@ -56,15 +60,21 @@ def analyse(model):
             continue
         t = c.get("timer") or {}
         if t.get("period_us"):
-            jobs.append({"name": c["name"], "prio": c["priority"], "mask": mask(c), "T": t["period_us"], "C": own_c(c), "kind": "task"})
+            jobs.append({"name": c["name"], "prio": c["priority"], "mask": mask(c), "T": t["period_us"], "C": own_c(c), "kind": "task", "J": J})
             for l in c.get("locks") or []:
                 mx = mx_by.get(l["mutex"])
                 if mx and mx["protocol"] == "ceiling" and mx["ceiling"] > c["priority"]:
                     jobs.append({"name": f"{c['name']} holding {mx['name']}", "prio": mx["ceiling"], "mask": mask(c),
-                                 "T": t["period_us"], "C": _q(l["hold_us"]) + DT, "kind": "ceiling", "lockOf": c["name"]})
+                                 "T": t["period_us"], "C": _q(l["hold_us"]) + DT + 2 * SW, "kind": "ceiling", "lockOf": c["name"], "J": J})
         for _ in range((c.get("load") or {}).get("threads") or 0):
             jobs.append({"name": c["name"] + "·load", "prio": c["load"]["priority"], "mask": mask(c), "T": 10000,
-                         "C": _q(c["load"]["duty_pct"] * 100) + DT, "kind": "load"})
+                         "C": _q(c["load"]["duty_pct"] * 100) + DT + 2 * SW, "kind": "load", "J": 0})
+    for b in (model.get("system") or {}).get("background") or []:
+        bm = 0
+        for x in b.get("cpus") or []:
+            bm |= 1 << x
+        jobs.append({"name": b["name"], "prio": b["priority"], "mask": (bm & allm) or allm, "T": b["period_us"],
+                     "C": _q(b["work_us"]) + DT, "kind": "platform", "J": 0})
     for c in comps:
         t = c.get("timer") or {}
         if not t.get("period_us"):
@@ -76,13 +86,13 @@ def analyse(model):
             T = t["period_us"] * max(1, s.get("every") or 1)
             if s.get("kind") == "pulse":
                 jobs.append({"name": f"{sv['name']}←{c['name']} pulse", "prio": c["priority"], "mask": mask(sv), "T": T,
-                             "C": _q(PULSE_US) + DT, "kind": "pulse", "owner": sv["name"]})
+                             "C": _q(PULSE_US + 2 * SW) + DT, "kind": "pulse", "owner": sv["name"], "J": J})
                 continue
             if not is_server(sv):
                 continue
             pi = sv["server"]["priority_inheritance"]
             jobs.append({"name": f"{sv['name']}←{c['name']}", "prio": c["priority"] if pi else sv["priority"], "mask": mask(sv),
-                         "T": T, "C": serve_cost(sv), "kind": "serve", "client": c["name"], "owner": sv["name"]})
+                         "T": T, "C": serve_cost(sv), "kind": "serve", "client": c["name"], "owner": sv["name"], "J": J})
 
     # Blocking cycles (deadlock).
     in_cycle = set()
@@ -119,7 +129,7 @@ def analyse(model):
             while it < 2000 and r <= limit:
                 I = 0
                 for j in hp:
-                    I += math.ceil((r + j["T"] - j["C"]) / j["T"]) * j["C"]
+                    I += math.ceil((r + j["T"] - j["C"] + j["J"]) / j["T"]) * j["C"]
                 nxt = C0 + B0 + math.floor(I / _bits(msk))
                 if nxt == r:
                     return {"r": r, "hp": len(hp)}
@@ -140,7 +150,7 @@ def analyse(model):
             if j.get("owner") == c["name"] and j.get("client") != c["name"] and j["prio"] < c["priority"]:
                 B = max(B, solve(j["C"], 0, j["prio"], mi, lambda x, j=j: mine(x) or x is j or same_client(x, j))["r"])
         own = solve(own_c(c), B, c["priority"], mi, mine)
-        R = own["r"] + (DT if t["period_us"] % DT else 0)
+        R = own["r"] + (DT if t["period_us"] % DT else 0) + J
         C = own_c(c)
         hpn = own["hp"]
         reason = "" if math.isfinite(R) else f"its CPUs are overloaded by work at its priority or above, e.g. {own.get('top')}"
@@ -175,7 +185,7 @@ def analyse(model):
             w = low
             it = 0
             while it < 1000 and w <= limit:
-                nxt = low + sum(math.ceil((w + h["T"] - h["C"]) / h["T"]) * h["C"] for h in high)
+                nxt = low + sum(math.ceil((w + h["T"] - h["C"] + J) / h["T"]) * h["C"] for h in high)
                 if nxt == w:
                     break
                 w = nxt

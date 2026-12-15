@@ -24,6 +24,8 @@ Endpoints
   GET  /api/scan              every process on the QNX target (for Import from QNX)
   POST /api/import  {pids, name}  a model from the selected processes, with notes on
                               what was measured and what was guessed
+  POST /api/bench             run qcs_bench on the target: MsgSend, pulse and context-switch
+                              cost, timer release jitter (for the model's kernel costs)
   GET  /api/report-info       what the evidence report needs from the host: git commit,
                               compiler, QNX target, image mode, policy probes
   GET  /api/job               progress of the last run
@@ -744,6 +746,36 @@ def import_model(body):
     return {"model": model, "notes": notes}
 
 
+def bench():
+    env = qnx_env()
+    if not env:
+        return {"error": f"QNX environment not found ({QNX_ENV})"}
+    exe, src = ROOT / "build" / "qcs_bench", RUNTIME / "qcs_bench.cpp"
+    exe.parent.mkdir(exist_ok=True)
+    if not exe.exists() or exe.stat().st_mtime < src.stat().st_mtime:
+        r = subprocess.run(["q++", "-Vgcc_ntox86_64_cxx", "-std=gnu++20", "-O2", "-o", str(exe), str(src)],
+                           env=env, capture_output=True, text=True)
+        if r.returncode != 0:
+            return {"error": "qcs_bench build failed: " + r.stderr[-300:]}
+    r = subprocess.run(SCP + [str(exe), "root@127.0.0.1:/data/qcs/qcs_bench"], stdin=subprocess.DEVNULL,
+                       capture_output=True, text=True, timeout=60)
+    if r.returncode != 0:
+        return {"error": "can't reach the QNX VM over SSH"}
+    try:
+        rc, o = vm("mkdir -p /data/qcs; chmod +x /data/qcs/qcs_bench; /data/qcs/qcs_bench 3000", timeout=60)
+        d = json.loads(o.strip().splitlines()[-1])
+    except (subprocess.SubprocessError, ValueError, IndexError):
+        return {"error": "qcs_bench didn't answer"}
+    try:
+        rc, u = vm("uname -a", timeout=8)
+        d["target"] = u.strip()
+    except subprocess.SubprocessError:
+        d["target"] = ""
+    d["mode"] = vm_mode()
+    d["monitor"] = LIVE.get().get("monitor")  # its own CPU per snapshot: platform load
+    return d
+
+
 def report_info():
     def run(cmd, **kw):
         try:
@@ -844,6 +876,8 @@ class Handler(BaseHTTPRequestHandler):
             if not NAME_RE.match(name):
                 return self._send(200, {"ok": False, "error": "invalid component name"})
             return self._send(200, compile_component(b.get("model") or {}, name))
+        if self.path == "/api/bench":
+            return self._send(200, bench())
         if self.path == "/api/import":
             return self._send(200, import_model(self._body()))
         if self.path == "/api/enforce":
