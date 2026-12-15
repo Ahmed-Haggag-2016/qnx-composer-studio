@@ -44,21 +44,25 @@ Measured with `scripts/qnx_check.py` on QNX 8.0 in QEMU/KVM (2 vCPUs). The simul
 
 | Example | What the simulator predicts | Guaranteed ≤ (analysis) | What QNX measured |
 |---|---|---|---|
-| 6 · Vehicle ECU, brake (1 ms, priority 90) | worst response 0.22 ms, 0 misses | 0.35 ms | 0.25 ms, 0 misses in 5 s (3 in 41,000 periods over 40 s, from VM stalls) |
-| 6 · Vehicle ECU, steering (2 ms, priority 80) | 0.60 ms, 0 misses | 1.15 ms | 0.36 ms, 0 misses |
-| 6 · Vehicle ECU, ADAS (20 ms, priority 30) | 4.64 ms, 0 misses | 7.35 ms | 4.7–5.5 ms, 0 misses |
-| 2 · Client/server, control loop (1 ms) | 0.26 ms | 0.37 ms | 0.27 ms |
+| 6 · Vehicle ECU, brake (1 ms, priority 90) | worst response 0.22 ms, 0 misses | 0.37 ms | 0.25 ms, 0 misses |
+| 6 · Vehicle ECU, steering (2 ms, priority 80) | 0.60 ms, 0 misses | 1.85 ms | 0.53 ms, 0 misses |
+| 6 · Vehicle ECU, ADAS (20 ms, priority 30) | 4.64 ms, 0 misses | 8.54 ms | 4.75–5.56 ms, 0 misses |
+| 2 · Client/server, control loop (1 ms) | 0.26 ms | 0.37 ms | 0.32 ms |
 | 3 · Priority inversion, inheritance OFF | controller never finishes a period | no bound (priority inversion) | controller never finishes a period |
-| 3 · Priority inversion, inheritance ON | 0.83 ms | 0.84 ms | 1.15 ms |
-| 4 · CPU partitioning, loop moved to the free CPU | 0.51 ms | 0.51 ms | 1.48 ms |
-| 5 · Rate-monotonic (wrong order), fast task | 6.64 ms, 200 misses/s | no bound (longer than its period) | 6.60 ms, 167 misses/s |
-| 8 · Mutex `bus`, PRIO_NONE, control loop | 7.41 ms, 15 misses/s (waits 6.91 ms for the mutex) | no bound | 7.33 ms, 3.4 misses/s (waited 6.83 ms) |
-| 8 · Mutex `bus`, PRIO_INHERIT | 1.62 ms, 0 misses | 2.53 ms | 2.07 ms, 0 misses (waited 1.56 ms) |
-| 8 · Mutex `bus`, PRIO_PROTECT, ceiling 50 | 1.62 ms, 0 misses | 6.55 ms | 1.50 ms, 0 misses (never waited: 0.01 ms) |
+| 3 · Priority inversion, inheritance ON | 0.83 ms | 0.84 ms | 0.92 ms |
+| 4 · CPU partitioning, loop shares CPU1 with the batch load | 8.51 ms, 95 misses/s | no bound (overloaded) | 16.5 ms, 111 misses/s |
+| 4 · CPU partitioning, loop moved to the free CPU | 0.51 ms | 0.51 ms | 2.55 ms (1.48 ms in other runs) |
+| 5 · Rate-monotonic (wrong order), fast task | 6.64 ms, 200 misses/s | no bound (longer than its period) | 7.60 ms, 175 misses/s |
+| 5 · Rate-monotonic, after 🪄 Fix (fast 30, slow 10) | 0.61 ms, 0 misses | 0.61 ms | 1.69 ms, 0 misses |
+| 8 · Mutex `bus`, PRIO_NONE, control loop | 7.41 ms, 15 misses/s (waits 6.91 ms for the mutex) | no bound | 7.88 ms, 4.4 misses/s (waited 7.37 ms) |
+| 8 · Mutex `bus`, PRIO_INHERIT | 1.62 ms, 0 misses | 2.53 ms | 1.97 ms, 0 misses (waited 1.46 ms) |
+| 8 · Mutex `bus`, PRIO_PROTECT, ceiling 50 | 1.62 ms, 0 misses | 6.55 ms | 1.51 ms, 0 misses (never waited: 0.01 ms) |
 
-**Known difference:** for round-robin sharing at equal priority (example 4 before the fix), both agree on the worst case (8.5 ms vs 9.5 ms), but the simulator predicts many more misses than QNX shows. Trust the QNX column there.
+Since the generated stand-in work burns CPU time (not wall time), a preempted period does all its work on QNX too, as in the simulator.
 
-**About the bound:** it is proven for the model (the configured work per period, no kernel costs), so it is never below the simulator: a fuzz test of 5,500 random variants of the examples found no case where the simulator exceeded it. On real QNX in a VM, kernel costs and VM stalls can add to it (examples 3 and 4 above), so leave margin, and use the measured column as the reference. It is a sufficient test: a red bound means "not proven", not "will miss".
+**Known difference:** for round-robin sharing at equal priority (example 4 before the fix), QNX is worse than the simulator (16.5 vs 8.5 ms): the simulator's round-robin bookkeeping is simpler than QNX's. Both agree the loop misses constantly; trust the QNX column for the numbers.
+
+**About the bound:** it is proven for the model (the configured work per period, no kernel costs), so it is never below the simulator: a fuzz test of 7,400 random variants (with mutexes) of the examples found no case where the simulator exceeded it. On real QNX in a VM, kernel costs and VM stalls can add to it (examples 3, 4, 5 and 8 above), so leave margin, and use the measured column as the reference. It is a sufficient test: a red bound means "not proven", not "will miss".
 
 ## Quick start
 
