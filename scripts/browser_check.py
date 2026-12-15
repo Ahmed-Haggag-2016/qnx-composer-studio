@@ -1,12 +1,11 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""Drive the dashboard in headless Chrome (DevTools protocol, stdlib only).
+"""Drive the Studio page in headless Chrome (DevTools protocol, standard library only).
 
-    scripts/browser_check.py shot  <out.png> [tab]              screenshot (tab: demo | lab)
-    scripts/browser_check.py run   <out.png> <exp> <option> ... run Lab options in real time, then screenshot
-    scripts/browser_check.py eval  <javascript>                 print the result of an expression
+    scripts/browser_check.py shot <out.png> [javascript]   run the JavaScript (if any), then take a screenshot
+    scripts/browser_check.py eval <javascript>              print the result of an expression (awaits promises)
 
-Used to test the page and to make the screenshots in docs/img.
+Used to test the page (e.g. tests/fuzz_rta.js) and to make the screenshots in docs/img.
 """
 import base64
 import json
@@ -76,7 +75,7 @@ class WS:
 
 
 def start_chrome():
-    profile = tempfile.mkdtemp(prefix="rg-chrome-")
+    profile = tempfile.mkdtemp(prefix="qcs-chrome-")
     proc = subprocess.Popen(["google-chrome", "--headless=new", "--disable-gpu", "--no-sandbox", "--hide-scrollbars",
                              "--remote-debugging-port=9333", f"--user-data-dir={profile}", "--window-size=1600,1000",
                              "about:blank"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -116,17 +115,6 @@ def main(argv):
             if len(argv) > 3:
                 js(ws, argv[3])  # JavaScript to run first, e.g. showTab('rtabs','qnx')
             time.sleep(3)
-            shot(ws, argv[2])
-        elif cmd == "run":
-            js(ws, "showTab('lab')")
-            time.sleep(2)
-            for exp_id, opt in zip(argv[3::2], argv[4::2]):
-                print("running", exp_id, opt)
-                js(ws, f"""(async () => {{ const e = EXPERIMENTS.find(x => x.id === {json.dumps(exp_id)});
-                    const card = [...document.querySelectorAll('.exp')][EXPERIMENTS.indexOf(e)];
-                    card.scrollIntoView(); await runOption(e, {int(opt)}, card); }})()""")
-                print("  ", js(ws, f"JSON.stringify(EXPERIMENTS.find(x => x.id === {json.dumps(exp_id)}).results)"))
-            time.sleep(2)
             shot(ws, argv[2])
         else:
             print(__doc__)

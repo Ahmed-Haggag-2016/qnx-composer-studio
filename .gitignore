@@ -9,3 +9,4 @@ __pycache__/
 vm/policy/
 vm/*/policy_system
 vm/build.log
+vm/*.log

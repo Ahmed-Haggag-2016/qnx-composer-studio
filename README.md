@@ -6,7 +6,6 @@
 
 ![The running system, live from the QNX kernel: application, message passing, threads, OS resources, hardware](docs/img/runtime.png)
 
-- **Category:** Developer Tooling & Host Tools
 - **Runs on:** any Linux PC with KVM; QNX SDP 8.0 (QNX Everywhere) for the QNX parts; QEMU x86_64 or a QNX board (Raspberry Pi 4 cross-build)
 - **Try it without QNX:** `scripts/start.sh --no-vm` (Python 3 only) · **Desktop app:** `scripts/start.sh --app` · **Tutorial:** [docs/codelab.md](docs/codelab.md)
 - **License:** Apache-2.0
@@ -224,7 +223,7 @@ templates/             the eight examples
 scripts/               qcs (command line), start.sh (--app: desktop window), install_desktop.sh, build_image.sh, qnx_check.py, browser_check.py
 tests/                 python3 -m unittest discover tests (no QNX needed)
 vm/                    run_vm.sh; images are built into vm/develop and vm/secure (not committed)
-docs/                  codelab, technical reference, video script, Devpost text
+docs/                  codelab, technical reference, screenshots
 work/                  generated files per system (not committed)
 ```
 
