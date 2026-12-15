@@ -184,3 +184,5 @@ button#calbtn { border-color: #58a6ff; color: #79c0ff; }
 .lesson details { margin-top: 4px; font-size: 12px; } .lesson details ul { margin: 4px 0 0 18px; padding: 0; } .lesson summary { cursor: pointer; color: var(--accent); }
 .ovrow { display: inline-flex; gap: 4px; flex-wrap: wrap; } .ovrow label { width: auto; font-size: 11px; color: var(--dim); display: inline-flex; flex-direction: column; }
 .ovrow input { width: 52px; }
+.tracehdr { font-size: 12px; color: var(--dim); margin: 8px 0 3px; } .tracehdr b { color: var(--info); }
+#qtimeline { width: 100%; display: block; border-radius: 6px; border: 1px solid #58a6ff44; }

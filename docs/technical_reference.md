@@ -148,6 +148,10 @@ Not inferred: resource-manager paths, mutexes, custom code, deadlines (default: 
 
 Section 7 adds freedom from interference per component: spatial isolation, the components (and load and platform jobs) that can preempt it on shared CPUs, the servers and mutexes it can block on, and whether the bound covers it.
 
+## 4b9. Kernel trace
+
+`POST /api/trace`: `tracelogger -n 20 -F 1 -F 2 -f /data/qcs/qcs.kev` on the target (20 buffers ≈ 0.3–0.4 s, a few hundred KB; an unfiltered, time-limited trace was tens of MB per second and starved the VM's sshd in our test), `scp` back, `traceprinter -f` on the host. From the `THREAD` events: per CPU, each `THRUNNING` starts a segment for that thread until the next one on that CPU (pid 1 threads ≤ number of CPUs are the idle threads, other pid 1 threads are the kernel); per component, its main thread's state (`THRUNNING` run, `THREADY` ready, `THSEND`/`THREPLY`/`THMUTEX` blocked). The page aligns the trace on the first run of the shortest-period component.
+
 ## 4c. Mutexes
 
 - **Model:** `mutexes: [{name, protocol: inherit|ceiling|none, ceiling}]` at the top level; per component `locks: [{mutex, hold_us}]`, taken in order every period after the work and before the sends.

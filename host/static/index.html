@@ -52,12 +52,15 @@
         <select id="win"><option value="10">10 ms</option><option value="20">20 ms</option><option value="50" selected>50 ms</option><option value="100">100 ms</option><option value="200">200 ms</option></select>
         <button class="small" id="zout" title="Zoom out">−</button><button class="small" id="zin" title="Zoom in">+</button>
         <span>lanes</span><input type="range" id="lanes" min="14" max="44" value="20" title="Lane height">
+        <button class="small" id="tracebtn" title="Capture ~0.4 s of real scheduling on QNX with tracelogger (kernel calls and interrupts filtered) and show it under the simulation, same time scale">📼 Trace on QNX</button>
         <span class="stat" id="simstat"></span>
       </div>
       <canvas id="timeline"></canvas>
       <div class="legend"><span><i style="background:#3fb950"></i>running</span><span><i style="background:#d29922"></i>ready, waiting for a CPU</span>
         <span><i style="background:#f85149"></i>blocked (MsgSend or mutex)</span><span><i style="background:#58a6ff55"></i>CPU load threads</span>
         <span>▼ timer release</span><span style="margin-left:auto">wheel: zoom · drag: pan · double-click: reset</span></div>
+      <div class="tracehdr" id="tracehdr" hidden></div>
+      <canvas id="qtimeline" hidden></canvas>
       <div class="proofbar" id="proofbar"></div>
       <div class="fixpanel" id="fixpanel" hidden></div>
       <h2>Predicted by the simulator <span id="realhdr"></span></h2>

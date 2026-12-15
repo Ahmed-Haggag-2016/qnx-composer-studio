@@ -26,6 +26,9 @@ Endpoints
                               what was measured and what was guessed
   POST /api/bench             run qcs_bench on the target: MsgSend, pulse and context-switch
                               cost, timer release jitter (for the model's kernel costs)
+  POST /api/trace             capture a kernel trace on the target (tracelogger, ~0.4 s, kernel
+                              calls and interrupts filtered), decode it with traceprinter on the
+                              host: per-component run/ready/blocked segments and per-CPU owners
   GET  /api/report-info       what the evidence report needs from the host: git commit,
                               compiler, QNX target, image mode, policy probes
   GET  /api/job               progress of the last run
@@ -841,6 +844,71 @@ def bench():
     return d
 
 
+TRACE_RE = re.compile(r"t:0x([0-9a-f]+) CPU:(\d+) THREAD\s+:(TH\w+)\s+pid:(\d+) tid:(\d+)")
+TRACE_STATE = {"THRUNNING": "run", "THREADY": "wait", "THSEND": "blocked", "THREPLY": "blocked", "THMUTEX": "blocked"}
+
+
+def trace():
+    env = qnx_env()
+    if not env:
+        return {"error": f"QNX environment not found ({QNX_ENV})"}
+    live = live_view()
+    pids = {c["pid"]: c["name"] for c in live.get("components", []) if c.get("alive")}
+    if not pids:
+        return {"error": "nothing is running: Run on QNX first"}
+    try:
+        # 20 buffers: about 0.4 s of scheduling events, a few hundred KB (bounded on purpose:
+        # an unfiltered trace is tens of MB per second and can starve the target).
+        rc, o = vm("rm -f /data/qcs/qcs.kev; tracelogger -n 20 -F 1 -F 2 -f /data/qcs/qcs.kev > /dev/null 2>&1; "
+                   "ls /data/qcs/qcs.kev", timeout=30)
+    except subprocess.SubprocessError:
+        return {"error": "tracelogger didn't finish"}
+    kev = WORK / ".trace.kev"
+    WORK.mkdir(exist_ok=True)
+    r = subprocess.run(SCP + [f"{TGT}:/data/qcs/qcs.kev", str(kev)], stdin=subprocess.DEVNULL, capture_output=True, timeout=60)
+    if r.returncode != 0 or not kev.exists():
+        return {"error": "couldn't copy the trace from the target"}
+    r = subprocess.run(["traceprinter", "-f", str(kev)], env=env, capture_output=True, text=True, timeout=60)
+    text = r.stdout
+    m = re.search(r"TRACE_CYCLES_PER_SEC::\s*(\d+)", text)
+    ncpu = int((re.search(r"TRACE_CPU_NUM::\s*(\d+)", text) or [0, 1])[1])
+    if not m:
+        return {"error": "traceprinter couldn't read the trace"}
+    cps = int(m.group(1))
+    ev = sorted((int(t, 16), int(cpu), st, int(pid), int(tid)) for t, cpu, st, pid, tid in TRACE_RE.findall(text))
+    if not ev:
+        return {"error": "no scheduling events in the trace"}
+    t0, t1 = ev[0][0], ev[-1][0]
+    us = lambda t: (t - t0) * 1e6 / cps
+    lanes = {n: [] for n in pids.values()}
+    state = {}  # (pid, tid) -> (state, since)
+    cpus = [[] for _ in range(max(ncpu, 1))]
+    on_cpu = [None] * len(cpus)  # (owner, since)
+
+    def close(key, now):
+        st = state.get(key)
+        if st and key[0] in pids and key[1] == 1 and st[0] in ("run", "wait", "blocked"):
+            lanes[pids[key[0]]].append([round(us(st[1]), 1), round(us(now), 1), st[0]])
+
+    for t, cpu, st, pid, tid in ev:
+        key = (pid, tid)
+        close(key, t)
+        state[key] = (TRACE_STATE.get(st, "idle"), t)
+        if st == "THRUNNING" and cpu < len(cpus):
+            prev = on_cpu[cpu]
+            if prev:
+                cpus[cpu].append([round(us(prev[1]), 1), round(us(t), 1), prev[0]])
+            owner = pids.get(pid) or (("idle" if tid <= len(cpus) else "procnto") if pid == 1 else "other")
+            on_cpu[cpu] = (owner, t)
+    for key in list(state):
+        close(key, t1)
+    for k, prev in enumerate(on_cpu):
+        if prev:
+            cpus[k].append([round(us(prev[1]), 1), round(us(t1), 1), prev[0]])
+    return {"span_us": round(us(t1), 1), "events": len(ev), "lanes": lanes, "cpus": cpus,
+            "captured": time.strftime("%H:%M:%S"), "target": TARGET["login"]}
+
+
 def report_info():
     def run(cmd, **kw):
         try:
@@ -941,6 +1009,8 @@ class Handler(BaseHTTPRequestHandler):
             if not NAME_RE.match(name):
                 return self._send(200, {"ok": False, "error": "invalid component name"})
             return self._send(200, compile_component(b.get("model") or {}, name))
+        if self.path == "/api/trace":
+            return self._send(200, trace())
         if self.path == "/api/bench":
             return self._send(200, bench())
         if self.path == "/api/import":

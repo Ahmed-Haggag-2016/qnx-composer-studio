@@ -664,6 +664,7 @@ function renderSim(ms) {
     seg(sim.cpuLanes[k], y + 2, cpuH - 4, s => { const ci = parseInt(s.v, 10); return s.v.endsWith("L") ? colorOf(ci) + "55" : colorOf(ci); });
   }
   if (previewing) { g.fillStyle = "#d29922"; g.font = "bold 12px system-ui"; g.fillText("PREVIEW of unsaved changes", W - 200, H - 6); }
+  drawTrace(t0, t1, labelW, laneH, cpuH, top, fs, colors);
   // overview bar: where the window is within the 200 ms simulated
   g.fillStyle = "#30363d"; g.fillRect(labelW, H - 3, W - labelW - 8, 2);
   g.fillStyle = "#a371f7"; g.fillRect(labelW + (t0 / sim.horizon) * (W - labelW - 8), H - 3, Math.max(4, (winUs / sim.horizon) * (W - labelW - 8)), 2);
@@ -697,6 +698,70 @@ function renderSim(ms) {
   });
   cv.addEventListener("dblclick", () => { view.start = 0; view.len = 50000; $("win").value = "50"; renderSim(); });
 })();
+
+// ---- real timeline from QNX (tracelogger) under the simulated one -------------------
+let qtrace = null;
+$("tracebtn").onclick = async () => {
+  const b = $("tracebtn");
+  b.disabled = true; b.textContent = "📼 tracing…";
+  try {
+    const d = await (await fetch("/api/trace", {method: "POST"})).json();
+    if (d.error) alert(d.error); else qtrace = d;
+  } finally { b.disabled = false; b.textContent = "📼 Trace on QNX"; }
+  renderSim();
+};
+function drawTrace(t0, t1, labelW, laneH, cpuH, top, fs, colors) {
+  const cv = $("qtimeline"), hdr = $("tracehdr");
+  if (!qtrace) { cv.hidden = hdr.hidden = true; return; }
+  cv.hidden = hdr.hidden = false;
+  const comps = checked.model.components;
+  // Align: the trace starts at an arbitrary moment, so put the first run of the
+  // shortest-period component where the simulator has its first run.
+  let shift = 0;
+  const per = comps.map((c, i) => ({c, i})).filter(({c}) => c.timer.period_us && (qtrace.lanes[c.name] || []).some(z => z[2] === "run"))
+                   .sort((a, b) => a.c.timer.period_us - b.c.timer.period_us)[0];
+  if (per) {
+    const q0 = qtrace.lanes[per.c.name].find(z => z[2] === "run")[0];
+    const s0 = (sim.lanes[per.i].find(z => z.v === "run") || {start: 0}).start;
+    shift = q0 - s0;
+  }
+  hdr.innerHTML = `<b>Measured on QNX</b> by tracelogger at ${esc(qtrace.captured)}: ${(qtrace.span_us / 1000).toFixed(0)} ms captured, ${qtrace.events} scheduling events · same time scale as above, aligned on ${per ? esc(labelOf(per.c)) + "'s first period" : "its start"} (main thread of each component; CPU lanes: who ran; grey: kernel) <button class="small" id="traceclear">×</button>`;
+  $("traceclear").onclick = () => { qtrace = null; renderSim(); };
+  const dpr = devicePixelRatio || 1, W = cv.clientWidth;
+  const ncpu = qtrace.cpus.length;
+  const H = top + comps.length * laneH + 10 + ncpu * cpuH + 8;
+  cv.width = W * dpr; cv.height = H * dpr; cv.style.height = H + "px";
+  const g = cv.getContext("2d");
+  g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  g.fillStyle = "#0d1a24"; g.fillRect(0, 0, W, H);
+  const x = t => labelW + ((t - shift - t0) / (t1 - t0)) * (W - labelW - 8);
+  const seg = (arr, y, h, color) => {
+    for (const [s, e, v] of arr) {
+      if (e - shift < t0 || s - shift > t1) continue;
+      const c = color(v);
+      if (!c) continue;
+      g.fillStyle = c;
+      const a = Math.max(s, t0 + shift), b = Math.min(e, t1 + shift);
+      g.fillRect(x(a), y, Math.max(1, x(b) - x(a)), h);
+    }
+  };
+  g.font = "10px system-ui"; g.fillStyle = "#58a6ff";
+  g.fillText("QNX", 6, 11);
+  comps.forEach((c, i) => {
+    const y = top + i * laneH;
+    g.fillStyle = "#c9d1d9"; g.font = fs + "px system-ui";
+    g.fillText(labelOf(c).slice(0, 15), 6, y + laneH * 0.65);
+    g.fillStyle = colorOf(i); g.fillRect(labelW - 10, y + 3, 4, laneH - 6);
+    seg(qtrace.lanes[c.name] || [], y + 3, laneH - 6, v => colors[v]);
+  });
+  const idx = Object.fromEntries(comps.map((c, i) => [c.name, i]));
+  const cy0 = top + comps.length * laneH + 10;
+  for (let k = 0; k < ncpu; k++) {
+    const y = cy0 + k * cpuH;
+    g.fillStyle = "#8b949e"; g.font = "11px system-ui"; g.fillText(`CPU${k}`, 6, y + cpuH * 0.7);
+    seg(qtrace.cpus[k], y + 2, cpuH - 4, o => o === "idle" ? null : o in idx ? colorOf(idx[o]) : o === "procnto" ? "#6e7681" : "#30363d");
+  }
+}
 
 function renderSimTable() {
   const comps = checked.model.components;
