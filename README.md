@@ -1,51 +1,118 @@
 # QNX Composer Studio
 
-**Configure a QNX 8.0 system in a browser, see what every setting does in an instant simulator, get readable QNX C++ and configuration files you can edit by hand, and run them on a real QNX 8.0 target with one click.**
+**Design a QNX 8.0 system, see every setting's effect instantly, prove its deadlines, run it on real QNX with one click, and enforce its security policy, all from one desktop tool on your PC.**
 
-![QNX Composer Studio](docs/img/studio.png)
+![QNX Composer Studio: model, instant simulation with a guaranteed bound, and generated QNX code](docs/img/studio.png)
 
-![Runtime view: application, message passing, threads, OS and hardware, live from QNX](docs/img/runtime.png)
+![The running system, live from the QNX kernel: application, message passing, threads, OS resources, hardware](docs/img/runtime.png)
 
 - **Category:** Developer Tooling & Host Tools
-- **Runs on:** QNX SDP 8.0 (QNX Everywhere), QEMU x86_64 target, any Linux PC with KVM
-- **Hands-on tutorial:** [docs/codelab.md](docs/codelab.md) (about 45 minutes)
+- **Runs on:** any Linux PC with KVM; QNX SDP 8.0 (QNX Everywhere) for the QNX parts; QEMU x86_64 or a QNX board (Raspberry Pi 4 cross-build)
+- **Try it without QNX:** `scripts/start.sh --no-vm` (Python 3 only) · **Desktop app:** `scripts/start.sh --app` · **Tutorial:** [docs/codelab.md](docs/codelab.md)
+- **License:** Apache-2.0
 
 ---
 
-## The problem
+## The big picture
 
-QNX's power is in its configuration: priorities above and below 63, FIFO vs round-robin, CPU runmasks, channels and priority inheritance, pulses vs blocking `MsgSend`, timers that deliver pulses, resource managers, user IDs and security types. Each one is a few lines of C, but their combined effect on timing is hard to predict, and a wrong combination (a priority inversion, a blocking dependency on a low-priority server, a load that starves the network stack) usually shows up late, on hardware.
+Building a real-time system on QNX means getting a set of interacting decisions right: priorities (above and below 63), FIFO or round-robin, which CPUs each thread may use, which channels inherit their clients' priority, pulses or blocking `MsgSend`, mutex protocols, users and security types. Each decision is a few lines of C. **Their combined effect on timing and isolation is what's hard**, and today teams find out by building, flashing and measuring.
 
-Teams today write these settings by hand, then build, flash and measure to find out what they did. People learning QNX read about each API separately and rarely see two of them interact.
+QNX Composer Studio turns that loop around. You describe the system once, and the tool takes it all the way:
 
-## What Composer Studio does
+```
+ Configure ──► See it ──► Prove it ──► Fix it ──► Generate ──► Run on QNX ──► Measure ──► Tune live
+     ▲          (instant     (guaranteed   (one       (readable    (one click,     (kernel      (no rebuild)
+     │           simulation)  bound)        click)     QNX C++)     q++ + QEMU)     data)           │
+     │                                                                                              ▼
+     └──── Import a running system ◄──── Report (evidence) ◄──── Enforce + probe the policy ◄──── Calibrate
+```
 
-| Step | What you get |
+| Without it | With QNX Composer Studio |
 |---|---|
-| **Configure** | Edits are held in a draft until you press **Save** (or **Add to system** for a new component), so the system doesn't change while you type; **Preview** simulates a draft without saving it, **Cancel** drops it. Components have a free-text name ("Body Control") and a derived code name (`body_control`) for the process, channel and files. A form for each component: priority, policy, runmask, timer period, work per period, deadline, server channel, priority inheritance, sends (MsgSend or pulse), resource manager path, CPU load threads, user, security type, abilities and custom C++ for each event. Or edit the whole model as JSON by hand. |
-| **See it at once** | An in-browser scheduling simulator reruns on every change (about 20 ms for 200 ms of system time). It draws a timeline of when each component runs, waits for a CPU or is blocked in `MsgSend`, the load on each CPU, and predicted worst-case response times and deadline misses. |
-| **Guaranteed bound** | Next to the simulated worst case, a **guaranteed ≤** column from response-time analysis: an upper bound on each component's response that holds for *every* timing, not just the 200 ms simulated, covering preemption, multiple CPUs and runmasks, blocking on servers, priority inheritance on or off, pulses and load threads. Green means the deadline is proven; red **no bound** explains why on hover ("priority inversion: driver serves the request at its own priority 5 (no inheritance), and media·load (priority 10, 100% CPU) can hold it off"). |
-| **Live compile check** | Custom C++ in the form, and hand edits in the Generated code panel, are compiled with the real QNX compiler (`q++` for x86_64) about 0.7 s after you stop typing, without saving or building. Errors and warnings appear under the box they came from, with the line and column *inside that box* (the generator marks each box's code with `// >>> custom code: <box>` comments). Unbalanced brackets are reported on the box instead of as confusing errors further down. |
-| **Checks** | Plain-language findings with the QNX reason: priority inversion risk, blocking on a lower-priority server, cycles of `MsgSend` (deadlock), rate-monotonic order, CPU utilisation against the rate-monotonic bound, load at or above `io-sock`'s priority (21), safety components at or below 63, root components, missing channels. |
-| **Generated code** | One commented C++ program per component with every QNX call written out (`pthread_setschedparam`, `ThreadCtl(_NTO_TCTL_RUNMASK)`, `ChannelCreate`/`name_attach`, `timer_create` + `SIGEV_PULSE_INIT`, `MsgSend`/`MsgReply`/`MsgSendPulse`, `resmgr_attach` + `iofunc_*`), plus a Makefile, start/stop scripts (`on -T <type> -u <uid>`), security-policy rules and a buildfile fragment. **Every file is editable in the Studio**; the build then uses your version. |
-| **Run on QNX** | Generates, builds with `q++`, copies to the QNX VM and starts the system. A small monitor on the target reports real response times, deadline misses and `MsgSend` round trips, shown next to the simulator's prediction, plus the live `pidin` thread state and each component's log. |
-| **📏 Calibrate from QNX** | The runtime measures the CPU time each period and each request really uses (`CLOCK_THREAD_CPUTIME_ID`, with a 99th percentile from a histogram so a rare VM stall doesn't dominate). While a system runs, the Studio warns "⚠ QNX uses more CPU than modelled" and **Calibrate** sets each component's *measured extra* (custom code, kernel calls: measured − configured work − mutex holds), shown with the guaranteed bound before and after; one undo step. The simulator, analysis and checks count it, the generated stand-in work doesn't, so calibrating again gives the same result. Example: 300 µs of real control code in `on_tick` → measured 468 µs per period → extra 320 µs. |
-| **🪄 Fix it for me** | When the analysis can't prove every deadline, one button searches for settings that make it provable, least invasive first: priority inheritance on a server or `PTHREAD_PRIO_INHERIT` on a mutex where that helps, then **Audsley's optimal priority assignment** (reusing the system's existing priority levels, so no new privileged priorities appear), then CPU placement. It shows each change with the QNX call behind it and the bounds before and after; **Preview** simulates it, **Apply** is one undo step. On the examples (about 1 ms each): rate-monotonic 1 → 3 of 3 proven (swap fast/slow), priority inversion 0 → 1 (inheritance on), CPU partitioning 0 → 1 (loop to CPU0), mutex 0 → 2 (PRIO_INHERIT, logger to CPU1); a deadlock is reported as not fixable by settings. QNX confirmed the fixed systems: 0 misses. |
-| **Apply live** | While a system runs, **⚡ Apply live** (or **auto**, on every save) changes priority, policy, CPUs, period, work, deadline, work per request and CPU load in the running QNX processes, without a rebuild: `qcs_monitor` writes the settings into the component's shared memory and pulses its channel, and the component's generated `apply_tune()` calls `pthread_setschedparam`, `ThreadCtl(_NTO_TCTL_RUNMASK)` and re-creates its timer. Structural changes are listed as needing **Run on QNX**. Example: brake moved under the infotainment load went from 0 to about 80 misses/s and back, live. |
-| **🔒 Enforce policy** | One click in the QNX tab (about 25 s): takes the image's own system policy as recorded by `secpolgenerate` on the develop image, removes everything it recorded about the components (a recording approves mistakes too), adds the policy generated from the model, builds an image with `mkqnximage --secpol=secure`, boots it, runs the system there and then **proves the policy** with `qcs_probe`, run as each component's type and user: connect to the servers it sends to (allowed) and one it doesn't (denied), its granted priority (allowed) and one above (denied), registering a name that isn't its own (denied). Vehicle ECU: 28 of 28 results as the policy says, with the system, the live view and live tuning still working. Before building, it compares the recording with the generated rules and warns about anything the components did that the rules would deny. **Back to develop image** returns to recording mode. |
-| **📼 Trace on QNX** | One button captures about 0.4 s of real scheduling with QNX's own `tracelogger` (kernel calls and interrupts filtered, bounded to 20 buffers so it can't flood the target), decodes it with the SDP's `traceprinter` on the host and draws it under the simulated timeline at the same scale and zoom, aligned on the first period: each component's main thread running, ready or blocked, and who ran on each CPU (kernel work in grey). Differences jump out, e.g. the ECU's ADAS task migrating to CPU0 and queueing behind brake and steering on QNX. |
-| **Worker pools** | A server can have several worker threads (`server.threads`): the generated code starts them on the named channel (each request then runs in a worker at its client's priority) and keeps the main thread's timer on a private channel; the simulator spreads requests over the workers, and the analysis lets a client skip the wait when a worker is free. On QNX: filter with 3 workers served 10,578 requests from three clients (p99 316 µs), workers seen at 55/60/55 by inheritance, 0 misses. |
-| **Existing programs** | A component can be *your* binary instead of generated code: a path on the target or a file on this PC to upload. `start.sh` runs it with the component's priority, policy, runmask, user and security type (`on -p 25r -R 0x2 -T qcs_camera_t -u 307:307 ./camera`); the monitor finds it by name, so it appears in the live view and the kernel-resources table; 📏 Calibrate sets its work from the CPU share it really uses (a test program burning 1 ms every 10 ms: measured 10.0 %, calibrated 100 → 1000 µs). It is in the simulation, the analysis, Fix it for me, the policy and its probes like any other component. |
-| **⏱ Kernel costs** | `qcs_bench` measures on the target, above every application priority, what the model would otherwise assume: the MsgSend round trip (about 1.1 µs here), pulse delivery with preemption and context switch (about 0.5 µs), and timer release jitter (fitted against a straight line, so clock drift doesn't count: tens of µs typical, hundreds in a busy VM). It also reports `qcs_monitor`'s own CPU per snapshot (0.3–0.5 ms at priority 60), which the model then includes as *platform load*. With these in the model (p99 or worst case), the simulator and the bound include the platform: in our runs every finite bound held on QNX except once, when a VM stall exceeded the measured p99, and the analysis correctly reported "no bound" where the monitor's priority-60 bursts really can push a 1 ms task at priority 60 past its deadline. |
-| **⇩ Import from QNX** | Turns a *running* system into a model, including processes the Studio didn't build. `qcs_monitor scan` reads every process from the kernel (threads with priority sampled 5 times, policy, runmask via `DCMD_PROC_THREADCTL`, CPU share over 1 s, channels and their flags, timers with interval and pulse priority, connections via `ConnectServerInfo`, and who owns each `/dev/name/local` name). You tick the processes; the Studio infers each component (period from its pulse timer, work from CPU per period, server and inheritance from its named channel and `_NTO_CHF_FIXED_PRIORITY`, sends from connections, CPU load from busy threads) and lists everything it had to guess. Round trip on the Vehicle ECU: 68 of 72 fields identical, the rest are measured work times (160 vs 150 µs: real overhead). Then simulate it, check it, prove it, fix it, enforce its policy. |
-| **🧾 Evidence report** | One self-contained HTML file per system (print it to PDF): a verdict summary (deadlines proven, check results, misses measured on QNX, policy probes), the timing table (simulated, guaranteed with its breakdown, measured, CPU per period), what the analysis assumes and doesn't cover, the simulated timeline, the model, every check with its reason, the QNX measurements with kernel resources, the enforced policy with the probe results and the recorded-vs-generated comparison, and the SHA-256 of every generated file and of the model, tied to the git commit, compiler and QNX target. Every component carries a **timing and an isolation requirement** (your IDs, e.g. `REQ-BRAKE-01`, or `TIM-`/`ISO-<name>`), and the report traces each one to its evidence with a status (verified, proven but not measured, not verified), plus a **freedom-from-interference** table: spatial (process, user, type), temporal (exactly who can preempt it on its CPUs), blocking (servers and mutexes it waits for), and whether the bound covers all of it. That is the structure ISO 26262 and IEC 61508 reviews ask for; `qcs check` names its JUnit tests by the same IDs. |
-| **Command line and CI** | `scripts/qcs check model.json` runs the checks and the response-time analysis without a browser or QNX (Python port of the analysis, identical to the Studio's on 300 recorded models), exits non-zero when an error appears or a deadline isn't proven, and writes a JUnit report (`--junit`). `scripts/qcs generate` and `scripts/qcs policy` write the code and the policy. `.github/workflows/qcs.yml` runs it on every push. |
-| **Runtime (live)** | The running system, layer by layer, every 0.5 s straight from the QNX kernel: **hardware** (per-CPU load from procnto's idle threads, RAM), **OS** (processes, threads, uptime, clock), **threads** (each component's threads from `DCMD_PROC_TIDSTATUS`: priority, inherited priority, policy, state, CPU, CPU use, what a blocked thread waits on and for how long), **message passing** (a live graph: messages and pulses per second, worst round trip, red when a sender is blocked on its target), **application** (periods per second, worst response against the deadline, misses per second, mutex waits, values). The **QNX OS and resources** layer shows every kernel resource each component uses, read with `DCMD_PROC_INFO`, `DCMD_PROC_CHANNELS`, `DCMD_PROC_TIMERS`, `DCMD_PROC_IRQS` and `ConnectServerInfo`: private memory, CPU time, threads, file descriptors, each channel with its live queues (send-blocked, reply-blocked, receiving threads, queued pulses), each timer (interval and pulse priority), where every connection goes, mutex statistics, interrupts; plus system totals, the services in `/dev/name/local` and the shared-memory objects. Each layer can be resized (drag its bottom edge), zoomed (− / +), collapsed or maximized, and the view remembers it. |
-| **Undo** | Every change is a step: Undo/Redo (Ctrl+Z / Ctrl+Shift+Z) and a History list to jump back to any earlier state. |
-| **Mutexes** | Mutexes shared between components (`pthread_mutex_t` in shared memory, `PTHREAD_PROCESS_SHARED`) with a protocol per mutex: `PTHREAD_PRIO_INHERIT` (QNX's default), `PTHREAD_PRIO_PROTECT` with a priority ceiling, or `PTHREAD_PRIO_NONE`. Each component locks them every period for a hold time. Simulated, analysed, checked (ceiling below a user's priority, unbounded inversion), generated, and measured on QNX: wait and hold time per lock. |
-| **Learn** | Eight examples, each built around one QNX lesson: periodic task, client/server, priority inversion, CPU partitioning, rate-monotonic priorities, a vehicle ECU, a deadlock, and mutex priority inversion. |
+| Write scheduling, channel and timer setup by hand, file by file | Fill in a form (or JSON); readable QNX C++, Makefile, start scripts, buildfile and security policy are generated, and stay editable by hand |
+| Find out about a priority inversion on the bench, under load | The simulator shows it the moment you change the setting; the analysis says it can't be bounded; **Fix it for me** proposes the change |
+| "It worked in the lab" | A response-time bound that holds for every timing, including measured QNX kernel costs |
+| Hand-written security policy, tested by hoping | The policy is generated, built into an enforcing image, and **attacked by probes** as each component's user and type |
+| Gather evidence for a review by hand | One click: requirements traced to bounds, measurements and probe results, every file hashed, every change logged in a hash chain |
+| Learn each QNX API separately | See them interact, one setting at a time, in eight examples and a codelab |
 
-## Does the simulator match QNX?
+## A concrete example
+
+A control loop at priority 50 sends to a driver at priority 5 whose channel has priority inheritance **off** (`_NTO_CHF_FIXED_PRIORITY`). On the bench it works. Add a media load at priority 10 and the driver never runs while the controller waits: the controller never completes a period.
+
+In Composer Studio, load **3 · Priority inversion**: the timeline shows the controller blocked in red, the checks name the cause, the guaranteed bound says *"no bound: priority inversion, driver serves at its own priority 5 and media·load can hold it off"*, and **🪄 Fix it for me** proposes one change: inheritance on. **▶ Run on QNX** confirms both versions on the real kernel (never finishes → 0.92 ms worst case). The same flow catches a mutex without a protocol (7.9 ms and misses with `PTHREAD_PRIO_NONE`, 2.0 ms with `PTHREAD_PRIO_INHERIT`, measured), a loop pinned to the busy CPU, or rate-monotonic priorities in the wrong order.
+
+## Why QNX
+
+The guarantees this tool gives only make sense on a foundation like QNX:
+
+- **Fixed-priority preemptive scheduling with priorities that travel with messages.** A server receiving a `MsgSend` or a pulse runs at its client's priority (unless the channel is `_NTO_CHF_FIXED_PRIORITY`). That single rule is what makes a client's response time analysable through its servers, and it's what the analysis, the simulator and the generated policy model exactly.
+- **A microkernel with every component in its own protected process.** A fault in infotainment can't corrupt the brake loop's memory, which is what lets the tool state *spatial* isolation per component.
+- **A kernel-enforced security policy per type.** `secpol` lets each component's type connect only where the design says, use only the priorities it needs, and register only its own names, enforced by `procnto` and verified by the tool's probes.
+- **Small, measurable kernel costs.** On QNX 8.0 in QEMU, `MsgSend` round trip ≈ 1.1 µs and pulse delivery with a context switch ≈ 0.5 µs (measured by `qcs_bench`). Small and bounded costs are what let a *guaranteed* bound include the kernel.
+- **Observability without instrumentation.** `/proc` (`DCMD_PROC_TIDSTATUS`, `DCMD_PROC_CHANNELS`, `DCMD_PROC_TIMERS`), `ConnectServerInfo` and `tracelogger` show every thread, channel, timer, connection and scheduling decision of any process, which is how the tool measures, imports and traces systems it didn't build.
+
+## What it does
+
+### 1. Configure: everything QNX, without the boilerplate
+- **Components** with priority, policy, CPUs (runmask), timer period, work and deadline, server channel and priority inheritance, sends (`MsgSend` or pulse, every N periods), resource manager path, CPU load, user, security type, abilities, and custom C++ for every event.
+- **Mutexes** shared between components with `PTHREAD_PRIO_INHERIT`, `PTHREAD_PRIO_PROTECT` (ceiling) or `PTHREAD_PRIO_NONE`; **worker pools** for servers; **your own existing programs** as components.
+- Drafts (nothing changes until **Save**), undo/redo and a history, a JSON editor, requirement IDs for traceability.
+- **Generated code you can read and edit:** one C++ program per component with every QNX call written out, plus Makefile (`CPU=aarch64le` too), `start.sh`/`stop.sh` with `on -T type -u user`, `policy.pol` and a buildfile fragment. Edit any file by hand; custom code is **compiled live with `q++`** as you type, with errors shown under the box they came from.
+
+### 2. See it: instant simulation and visualization
+- The **simulator** replays 200 ms of QNX scheduling in 10–30 ms, on every change: who runs, who waits for a CPU, who is blocked in `MsgSend` or on a mutex, CPU load, worst response and misses.
+- **📼 Trace on QNX** captures the real scheduling with `tracelogger` and draws it under the simulation at the same scale, so prediction and reality sit side by side.
+- The **Runtime (live)** view reads the running system from the kernel every 0.5 s, from the hardware up: per-CPU load and RAM; every kernel resource per component (memory, channels with live queue depths, timers, connections, mutex waits); every thread's priority, inherited priority, state and CPU; a live message-passing graph; and each component's periods, worst response and misses.
+- Every panel and layer can be resized, zoomed, collapsed or maximized.
+
+### 3. Prove it, and fix it
+- **Guaranteed ≤**: response-time analysis gives each component a bound that holds for every timing, covering preemption, multiple CPUs, runmasks, blocking on servers with and without inheritance, mutex protocols, pulses, CPU load, worker pools and **measured kernel costs**. Fuzz-tested against the simulator on more than 5,600 random variants: never below it.
+- **⏱ Kernel costs**: `qcs_bench` measures MsgSend, pulse and context-switch cost and timer release jitter on the target, and the monitor's own load; the simulator and the bound include them.
+- **🪄 Fix it for me**: protocol fixes, Audsley's optimal priority assignment and CPU placement until every deadline is proven, shown with the QNX call behind each change; one undo step.
+- **Checks** in plain language with the QNX reason: inversion risks, deadlocks, rate-monotonic order, utilisation, ceilings below a user's priority, starving `io-sock` or sshd, priorities above 63 without the ability, and more.
+
+### 4. Run it, measure it, tune it
+- **▶ Run on QNX**: generate, build with `q++`, copy, start, in one click; the blue columns show what QNX measured next to the prediction and the bound.
+- **⚡ Apply live**: change priority, policy, CPUs, period, work, deadline or load in the running processes, without a rebuild (or automatically on every save).
+- **📏 Calibrate from QNX**: the runtime measures the CPU time each period and request really uses (99th percentile); the model learns what your code costs.
+- **⇩ Import a running system**: turn any running QNX processes, including ones the Studio didn't build, into a model, with a list of everything it had to guess.
+
+### 5. Secure it
+- The **security policy** is generated from the design: each component's type may connect only to the components it sends to, use only the priorities it needs (including its senders' through inheritance), and register only its own names.
+- **🔒 Enforce policy on QNX** (about 25 s): takes the system policy `secpolgenerate` recorded on the develop image, replaces everything about the components with the generated rules, builds and boots a secure image, runs the system and **probes** it as each component's user and type. Vehicle ECU: **28 of 28** answers exactly as the policy says. It also warns about anything the components did that the generated rules would deny.
+
+### 6. Prove it to others
+- **🧾 Evidence report** (HTML, print to PDF): requirements traced to their evidence with a status, freedom from interference per component (who can preempt it, what it waits for, whether the bound covers it), timing, checks, QNX measurements, the enforced policy and probes, SHA-256 of every file and of the model, and the activity log.
+- **Activity log**: every change made in the tool (the exact fields, old → new) and every action on QNX with its result, append-only and **SHA-256 hash-chained**, so a changed or deleted entry is detected; each entry carries the hash of the model at that moment.
+- **Command line for CI**: `scripts/qcs check` runs the same checks and the same analysis (a Python port, identical to the Studio's on 300 recorded models), fails the build when a deadline is no longer proven, and writes JUnit; a GitHub workflow is included.
+
+### 7. Flexible and adaptable
+- **Any QNX target:** QEMU on your PC, or a board over SSH (`--target user@host --cpu aarch64le`).
+- **Any starting point:** a blank system, one of eight examples, your existing binaries, or a system already running on QNX.
+- **No lock-in:** models are plain JSON for git; generated files are ordinary C++, Makefile, shell and policy files that drop into your project; edit any of them by hand.
+- **Light:** Python 3 standard library on the host, plain HTML/JS in the window; nothing to install beyond the QNX SDP.
+- **Learn or ship:** the same tool teaches QNX one concept at a time and produces review evidence for a real system.
+
+## What we learned about QNX (and the tool now handles)
+
+Every one of these came from running on QNX 8.0, and each is now built into the generator, the monitor or the analysis:
+
+1. A thread blocked in `MsgReceive` shows the priority of the **last message or pulse it received**, even a disconnect pulse from a tool that just looked at it. The monitor keeps its connections open, and the importer samples priorities five times and keeps the lowest.
+2. QNX **doesn't queue a second timer pulse** while one is pending: after a stall, expiries are counted as overruns, not delivered. The benchmark assigns pulses to expiries by time.
+3. Under an enforced policy, a **server needs the priority ability up to its senders' priority**, because inheritance raises it there.
+4. The root shell needs **`gain_priv`** to start processes with abilities it doesn't hold, **`signal`** to stop them, and a **channel-connect rule** (not just an ability) to send them a pulse; sshd must be allowed to pass the wider range on.
+5. Component types can't use **pipes** (`pipe_t`), so a program started with its output piped fails to load its libraries.
+6. The tool's own live view (`qcs_monitor` at priority 60) was **platform load** that could push a 1 ms task at priority 60 past its deadline; the analysis now counts it, and the monitor was made four times cheaper.
+7. Busy work measured in **wall time** does less work when preempted; the generated stand-in work now uses `CLOCK_THREAD_CPUTIME_ID`, as the analysis assumes.
+
+## Who it's for
+
+- **QNX teams in automotive, robotics, medical and industrial control**: design before writing, check an existing system by importing it, and produce the evidence a safety review asks for (ISO 26262 / IEC 61508 style: requirements → bounds, measurements, enforced isolation; a CI gate on every change).
+- **Training and universities**: eight examples and a codelab teach scheduling, message passing, mutex protocols and security by changing one setting and watching the effect, then confirming it on the real kernel.
+- **Anyone evaluating QNX**: try it in a minute with only Python, then run it on QNX 8.0 in QEMU or on a board.
+
+## Proven on QNX: prediction, guarantee, measurement
 
 Measured with `scripts/qnx_check.py` on QNX 8.0 in QEMU/KVM (2 vCPUs). The simulator ignores kernel overheads, caches and interrupts, so QNX is usually a little slower. The point is that the simulator gets the *shape* right instantly, and QNX confirms it in seconds.
 
@@ -136,6 +203,11 @@ Everything is cross-built with `q++ -Vgcc_ntoaarch64le_cxx` (components, `qcs_mo
 | [`host/static/sim.js`](host/static/sim.js) | Models QNX scheduling: fixed priorities on several CPUs, runmasks, FIFO and round-robin (4 ms slice), pulse priority, `MsgSend` with and without priority inheritance |
 | [`scripts/build_image.sh`](scripts/build_image.sh), [`vm/run_vm.sh`](vm/run_vm.sh) | `mkqnximage` image and headless QEMU |
 | [`scripts/qnx_check.py`](scripts/qnx_check.py) | Runs examples on QNX and prints the measured numbers above |
+| [`runtime/qcs_bench.cpp`](runtime/qcs_bench.cpp) | Kernel costs on the target: `MsgSend` round trip, `MsgSendPulse` delivery with preemption, timer release jitter from `SIGEV_PULSE_INIT` timers, `ThreadCtl` runmask |
+| [`runtime/qcs_probe.cpp`](runtime/qcs_probe.cpp) | Policy probes as a component's type and user: `name_open`, `pthread_setschedparam`, `name_attach` |
+| [`host/composer/secpol.py`](host/composer/secpol.py) | Merges a `secpolgenerate` recording with the generated rules; compares what was used with what is granted |
+| [`host/composer/importer.py`](host/composer/importer.py) | A model from `qcs_monitor scan`: `DCMD_PROC_TIDSTATUS`, `DCMD_PROC_THREADCTL` (`_NTO_TCTL_RUNMASK_GET_AND_SET`), `DCMD_PROC_CHANNELS`, `DCMD_PROC_TIMERS`, `ConnectServerInfo`, `/dev/name/local` |
+| [`host/studio.py`](host/studio.py) | `mkqnximage --secpol=secure --policy`, `tracelogger` + `traceprinter`, `on -p … -R … -T … -u …` for existing programs |
 
 ## Repository layout
 

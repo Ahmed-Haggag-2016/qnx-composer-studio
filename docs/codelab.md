@@ -212,6 +212,8 @@ With any system running, open **QNX (live)** and press **⇩ Import a running sy
 
 Press **🧾 Report** in the header. It opens (and downloads) `ecu_evidence.html`: the summary at the top says how many deadlines are proven, whether QNX measured any misses and how many policy probes passed; below are the bounds with their breakdown, the measurements, the policy and the SHA-256 of every file. Print it to PDF to attach it to a review. Check one hash yourself: `sha256sum work/ecu/brake.cpp`.
 
+Open the **Activity** tab next to *QNX (live)*: every change you made in this codelab is there, with the exact fields (old → new), and every action on QNX with its result. Each entry carries the SHA-256 of the previous one, so the pill turns red if anyone edits `work/activity.jsonl`; the report's last section shows the same log.
+
 ---
 
 ## Step 6f: Kernel costs and a real kernel trace (4 min)
