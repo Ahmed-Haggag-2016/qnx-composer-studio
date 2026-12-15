@@ -61,8 +61,26 @@ inline uint64_t now_ms() {
     return static_cast<uint64_t>(ts.tv_sec) * 1000ull + static_cast<uint64_t>(ts.tv_nsec) / 1000000ull;
 }
 
-// Burn CPU for `us` microseconds: stands in for real computation.
+// CPU time this thread has used, in ns (precise on QNX 8: about 160 ns per call).
+inline uint64_t cpu_ns() {
+    timespec ts{};
+    clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts);
+    return static_cast<uint64_t>(ts.tv_sec) * 1000000000ull + static_cast<uint64_t>(ts.tv_nsec);
+}
+
+// Use `us` microseconds of CPU time: stands in for real computation. CPU time, not
+// wall time, so a period that is preempted still does all its work (as the model,
+// the simulator and the analysis assume).
 inline void busy_us(uint32_t us) {
+    if (!us) return;
+    const uint64_t end = cpu_ns() + static_cast<uint64_t>(us) * 1000ull;
+    while (cpu_ns() < end) {
+    }
+}
+
+// Stay busy for `us` microseconds of wall time (CPU load threads: busy a share of each
+// 10 ms, as the simulator models them, however much of it they actually get).
+inline void busy_wall_us(uint32_t us) {
     if (!us) return;
     const uint64_t end = ClockCycles() + static_cast<uint64_t>(us) * cps() / 1000000ull;
     while (ClockCycles() < end) {
@@ -135,6 +153,31 @@ struct Stats {
     uint32_t tune_gen;                     // last live-tuning generation applied (0 = none)
     char tune_err[64];                     // what QNX refused in that tuning, if anything
     LockStat locks[kMaxLocks];
+    // CPU time actually used (CLOCK_THREAD_CPUTIME_ID), for "Calibrate from QNX":
+    float exec_us, exec_max_us, exec_avg_us;   // per period, from tick_begin to tick_end
+    float req_us, req_max_us, req_avg_us;      // per request served (got_message to replied)
+    uint64_t reqs;
+    float exec_p99_us, req_p99_us;             // 99th percentile (a VM stall can inflate the max)
+};
+
+// Percentiles of a stream of durations: 5% wide buckets from 1 µs to about 30 s.
+struct Hist {
+    static constexpr int kN = 360;
+    uint32_t n[kN]{};
+    uint64_t total = 0;
+    static int bucket(double us) {
+        if (us < 1.0) return 0;
+        const int b = static_cast<int>(std::log(us) / std::log(1.05)) + 1;
+        return b >= kN ? kN - 1 : b;
+    }
+    void add(double us) { n[bucket(us)]++; total++; }
+    float pct(double p) const {  // upper edge of the bucket holding the p-quantile
+        uint64_t want = static_cast<uint64_t>(std::ceil(p * static_cast<double>(total))), seen = 0;
+        for (int i = 0; i < kN; ++i)
+            if ((seen += n[i]) >= want && want) return static_cast<float>(std::pow(1.05, i));
+        return 0;
+    }
+    void clear() { *this = Hist{}; }
 };
 
 // Live settings, written by qcs_monitor ("tune" command), read by the component
@@ -251,6 +294,9 @@ public:
         st_.resp_max_us = st_.jit_max_us = st_.lat_max_us = 0;
         for (PeerStat &p : st_.peers) p.lat_max_us = 0;
         for (LockStat &l : st_.locks) l.wait_max_us = l.hold_max_us = 0;
+        st_.exec_max_us = st_.req_max_us = 0;
+        exec_h_.clear();
+        req_h_.clear();
         publish();
         if (err && *err) log(1, "live tuning %u: %s", t.gen, err);
         else log(0, "live tuning %u: priority %d, every %u us, work %u us", t.gen, t.prio, st_.period_us, t.work_us);
@@ -298,6 +344,7 @@ public:
             if (!first_) first_ = now;
             release_ = first_ + static_cast<uint64_t>(static_cast<double>(st_.ticks) * period_cyc_);
         }
+        exec0_ = cpu_ns();
         const double late = now > release_ ? cycles_to_us(now - release_) : 0.0;
         st_.jit_us = static_cast<float>(late);  // release jitter: how late this period started
         st_.jit_max_us = std::max(st_.jit_max_us, st_.jit_us);
@@ -309,6 +356,12 @@ public:
         st_.resp_us = static_cast<float>(now > release_ ? cycles_to_us(now - release_) : 0.0);
         st_.resp_max_us = std::max(st_.resp_max_us, st_.resp_us);
         if (st_.deadline_us && st_.resp_us > st_.deadline_us) st_.misses++;
+        st_.exec_us = static_cast<float>((cpu_ns() - exec0_) / 1000.0);
+        st_.exec_max_us = std::max(st_.exec_max_us, st_.exec_us);
+        st_.exec_avg_us = st_.ticks ? st_.exec_avg_us + (st_.exec_us - st_.exec_avg_us) / std::min<double>(st_.ticks + 1, 1000)
+                                    : st_.exec_us;
+        exec_h_.add(st_.exec_us);
+        if (st_.ticks % 50 == 0) st_.exec_p99_us = exec_h_.pct(0.99);
         st_.ticks++;
         st_.state = kIdle;
         const uint64_t ms = now_ms();
@@ -386,8 +439,22 @@ public:
         l.hold_max_us = std::max(l.hold_max_us, l.hold_us);
     }
 
-    void got_message() { st_.msgs_in++; st_.state = kReplying; }
-    void replied() { st_.state = kIdle; publish(); }
+    void got_message() {
+        st_.msgs_in++;
+        st_.state = kReplying;
+        req0_ = cpu_ns();
+    }
+    void replied() {
+        st_.req_us = static_cast<float>((cpu_ns() - req0_) / 1000.0);
+        st_.req_max_us = std::max(st_.req_max_us, st_.req_us);
+        st_.req_avg_us = st_.reqs ? st_.req_avg_us + (st_.req_us - st_.req_avg_us) / std::min<double>(st_.reqs + 1, 1000)
+                                  : st_.req_us;
+        req_h_.add(st_.req_us);
+        if (st_.reqs % 50 == 0) st_.req_p99_us = req_h_.pct(0.99);
+        st_.reqs++;
+        st_.state = kIdle;
+        publish();
+    }
     void got_pulse() { st_.pulses_in++; publish(); }
 
     void set_value(double v, const char *label = nullptr) {
@@ -444,7 +511,8 @@ private:
     float win_ = 0;
     uint32_t seq_ = 0;
     uint32_t reply_us_ = 0;
-    uint64_t lock_t_ = 0;
+    uint64_t lock_t_ = 0, exec0_ = 0, req0_ = 0;
+    Hist exec_h_, req_h_;
     std::atomic<int> load_prio_{10};
     std::atomic<uint32_t> load_duty_{0}, load_mask_{0}, load_gen_{0};
 };

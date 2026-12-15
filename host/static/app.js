@@ -254,10 +254,12 @@ function renderForm() {
       ${field("period (µs)", "timer.period_us", "number", {min: 0, step: 100, hint: "0 = no timer"})}
       ${field("work (µs)", "timer.work_us", "number", {min: 0, step: 50})}
       ${field("deadline (µs)", "timer.deadline_us", "number", {min: 0, step: 100, hint: "0 = the period"})}
+      ${field("measured extra", "timer.extra_us", "number", {min: 0, step: 10, hint: "µs per period beyond the work: custom code, kernel calls (📏 Calibrate)"})}
     </fieldset>
     <fieldset><legend>server · channel (name_attach)</legend>
       ${field("enabled", "server.enabled", "check")}
       ${field("work per request", "server.reply_work_us", "number", {min: 0, step: 10, hint: "µs"})}
+      ${field("measured extra", "server.extra_us", "number", {min: 0, step: 10, hint: "µs per request (📏 Calibrate)"})}
       ${field("priority inherit.", "server.priority_inheritance", "check", {hint: "off = _NTO_CHF_FIXED_PRIORITY"})}
     </fieldset>
     <fieldset><legend>sends (every N periods)</legend>
@@ -721,6 +723,81 @@ function renderProof(rta) {
   $("proofbar").innerHTML = per.length ? `<span>Guaranteed by analysis: <b class="${ok === per.length ? "ok" : "bad"}">${ok} of ${per.length}</b> deadlines proven${previewing ? " (preview)" : ""}</span><span class="grow"></span>
     ${ok < per.length ? `<button class="small" id="fixbtn" title="Search priorities (Audsley's optimal assignment), CPU placement and inheritance settings under which the analysis proves every deadline">🪄 Fix it for me</button>` : ""}` : "";
   if ($("fixbtn")) $("fixbtn").onclick = () => showFix();
+  // Calibration: only while this system runs on QNX.
+  const cal = calibration("p99");
+  if (cal) {
+    const drift = cal.rows.filter(r => r.drift);
+    $("proofbar").insertAdjacentHTML("beforeend", `${drift.length ? `<span class="drift" title="${esc(drift.map(r => `${r.label}: ${r.what} ${fmtUs(r.measured)} on QNX, ${fmtUs(r.modelled)} in the model`).join("\n"))}">⚠ QNX uses more CPU than modelled: ${drift.map(r => esc(r.label)).join(", ")}</span>` : ""}
+      <button class="small" id="calbtn" title="Set each component's measured extra CPU time from what QNX measured (CLOCK_THREAD_CPUTIME_ID per period and per request)">📏 Calibrate from QNX</button>`);
+    $("calbtn").onclick = () => showCal("p99");
+  }
+}
+
+// ---- "Calibrate from QNX": the model learns the CPU time the code really uses -------
+// Measured per period: CPU time from tick_begin to tick_end. Its configured part is
+// work_us + mutex hold times (busy_us burns exactly that much CPU), so the rest is the
+// "extra": custom code and kernel calls. Same for requests (work per request).
+const q10 = x => Math.ceil(Math.max(0, x) / 10) * 10;
+function calibration(which) {
+  const running = live && !live.error && live.components && live.components.length && lastSystem === checked.model.system.name;
+  if (!running) return null;
+  const by = Object.fromEntries(live.components.map(r => [r.name, r]));
+  const rows = [];
+  for (const c of checked.model.components) {
+    const r = by[c.name];
+    if (!r || !r.alive) continue;
+    const label = labelOf(c);
+    if (c.timer.period_us && r.ticks > 20 && r.exec_max_us != null) {
+      const holds = (c.locks || []).reduce((a, l) => a + l.hold_us, 0);
+      const measured = which === "max" ? r.exec_max_us : which === "p99" ? (r.exec_p99_us || r.exec_max_us) : r.exec_avg_us;
+      const base = c.timer.work_us + holds, extra = q10(measured - base), modelled = base + (c.timer.extra_us || 0);
+      rows.push({name: c.name, label, what: "CPU per period", field: "timer.extra_us", from: c.timer.extra_us || 0, to: extra,
+                 measured, modelled, base, drift: measured > modelled * 1.1 + 20});
+    }
+    if (c.server.enabled && r.reqs > 20 && r.req_max_us != null) {
+      const measured = which === "max" ? r.req_max_us : which === "p99" ? (r.req_p99_us || r.req_max_us) : r.req_avg_us;
+      const base = c.server.reply_work_us, extra = q10(measured - base), modelled = base + (c.server.extra_us || 0);
+      rows.push({name: c.name, label, what: "CPU per request", field: "server.extra_us", from: c.server.extra_us || 0, to: extra,
+                 measured, modelled, base, drift: measured > modelled * 1.1 + 20});
+    }
+  }
+  return {rows, which};
+}
+function showCal(which) {
+  const cal = calibration(which);
+  const p = $("fixpanel");
+  if (!cal) { p.hidden = true; return; }
+  const changes = cal.rows.filter(r => r.to !== r.from);
+  const m = JSON.parse(JSON.stringify(checked.model));
+  for (const ch of changes) set(m.components.find(c => c.name === ch.name), ch.field, ch.to);
+  const before = RTA.analyse(checked.model), after = RTA.analyse(m);
+  const cell = b => !b ? "–" : isFinite(b.bound) ? fmtUs(b.bound) : "no bound";
+  const good = b => b && isFinite(b.bound) && b.bound <= b.D;
+  let h = `<h3>📏 Calibrate from QNX: CPU time measured with CLOCK_THREAD_CPUTIME_ID</h3>
+    <div class="row" style="margin:0 0 6px"><label><input type="radio" name="calw" value="p99"${which === "p99" ? " checked" : ""}> 99th percentile</label>
+      <label><input type="radio" name="calw" value="max"${which === "max" ? " checked" : ""}> worst case seen</label>
+      <label><input type="radio" name="calw" value="avg"${which === "avg" ? " checked" : ""}> average</label></div>
+    <table class="t"><tr><th>component</th><th>measured</th><th>configured work</th><th>extra now</th><th>extra →</th><th>guaranteed ≤ now</th><th>after</th></tr>${cal.rows.map(r => {
+      const b0 = before[r.name], b1 = after[r.name];
+      return `<tr><td>${esc(r.label)} <span class="why">${r.what}</span></td><td>${fmtUs(r.measured)}</td><td>${fmtUs(r.base)}</td><td>${fmtUs(r.from)}</td>
+        <td class="${r.to > r.from ? "bad" : r.to < r.from ? "ok" : ""}">${fmtUs(r.to)}</td>
+        <td class="${good(b0) ? "ok" : b0 ? "bad" : ""}">${r.field === "timer.extra_us" ? cell(b0) : ""}</td><td class="${good(b1) ? "ok" : b1 ? "bad" : ""}">${r.field === "timer.extra_us" ? cell(b1) : ""}</td></tr>`;
+    }).join("")}</table>
+    <div class="why" style="margin-top:4px">extra = measured − configured work − mutex hold times, rounded up to 10 µs. The 99th percentile ignores the rare VM stall that inflates the worst case; use the worst case on real hardware. The simulator and the analysis count it; the generated stand-in work doesn't burn it, so calibrating again gives the same result.</div>
+    <div class="row">${changes.length ? `<button class="small primary" id="calapply">Apply ${changes.length} change${changes.length > 1 ? "s" : ""} (one undo step)</button>` : `<span>The model already matches QNX.</span>`}<button class="small" id="fixclose">Close</button></div>`;
+  p.innerHTML = h;
+  p.hidden = false;
+  fixFor = JSON.stringify(model);
+  p.querySelectorAll("[name=calw]").forEach(r => r.onchange = () => showCal(r.value));
+  $("fixclose").onclick = () => { p.hidden = true; };
+  if ($("calapply")) $("calapply").onclick = () => {
+    if (draft && draft.dirty && !confirm("This discards your unsaved changes to the open component. Continue?")) return;
+    for (const ch of changes) { const c = model.components.find(x => x.name === ch.name); if (c) set(c, ch.field, ch.to); }
+    draft = null;
+    p.hidden = true;
+    commit("📏 calibrate from QNX: " + changes.map(ch => `${ch.name} ${ch.field.split(".")[0]} extra ${ch.to} µs`).join(", "));
+    renderForm();
+  };
 }
 const cpuText = c => (c && c.length ? "CPU " + c.join(", ") : "any CPU");
 function fixText(ch) {

@@ -324,6 +324,10 @@ std::string snapshot() {
         esc(s, st.peer, sizeof st.peer);
         s += ",\"value_label\":";
         esc(s, st.value_label, sizeof st.value_label);
+        appendf(s, ",\"exec_us\":%.1f,\"exec_max_us\":%.1f,\"exec_avg_us\":%.1f,\"req_us\":%.1f,\"req_max_us\":%.1f,"
+                   "\"req_avg_us\":%.1f,\"reqs\":%llu,\"exec_p99_us\":%.1f,\"req_p99_us\":%.1f",
+                st.exec_us, st.exec_max_us, st.exec_avg_us, st.req_us, st.req_max_us, st.req_avg_us,
+                static_cast<unsigned long long>(st.reqs), st.exec_p99_us, st.req_p99_us);
         appendf(s, ",\"reply_work_us\":%u,\"load_prio\":%d,\"load_duty_pct\":%u,\"tune_gen\":%u,\"tune_err\":",
                 st.reply_work_us, st.load_prio, st.load_duty_pct, st.tune_gen);
         esc(s, st.tune_err, sizeof st.tune_err);

@@ -42,11 +42,11 @@ const RTA = (() => {
     const bits = m => { let n = 0; for (; m; m &= m - 1) n++; return n; };
     const DT = 10, PULSE_US = 5, SEND_US = 3;
     const q = x => Math.ceil((x || 0) / DT) * DT;         // rounded up to a step
-    const serveCost = sv => q((sv.server.reply_work_us || 0) + SEND_US) + DT;
+    const serveCost = sv => q((sv.server.reply_work_us || 0) + (sv.server.extra_us || 0) + SEND_US) + DT;
     const isServer = sv => sv && sv.server && sv.server.enabled;
     const mxBy = Object.fromEntries((model.mutexes || []).map(m => [m.name, m]));
     const holds = c => (c.locks || []).filter(l => mxBy[l.mutex]).reduce((a, l) => a + q(l.hold_us) + DT, 0);
-    const ownC = c => q((c.timer || {}).work_us) + DT + holds(c);
+    const ownC = c => q(((c.timer || {}).work_us || 0) + ((c.timer || {}).extra_us || 0)) + DT + holds(c);
 
     // Everything that competes for CPUs: periodic components (with their server-side
     // work charged to the client) and load threads (busy duty% of each 10 ms).

@@ -90,6 +90,15 @@ JSON. Every field has a default (see [`host/composer/model.py`](../host/composer
 
 `FIX.apply(model, changes)` applies the change list to the editor's model by name; the page commits it as one undo step. Not fixable by settings: deadlocks, work longer than the deadline, overload.
 
+## 4b3. Calibrate from QNX
+
+- **Measured:** `tick_begin`/`tick_end` and `got_message`/`replied` read `CLOCK_THREAD_CPUTIME_ID` (about 160 ns per call on QNX 8, 156 ns resolution): `exec_us`, `exec_max_us`, `exec_avg_us`, `exec_p99_us` per period, `req_*` per request. The 99th percentile comes from a histogram with 5% buckets in the component (`qcs::Hist`). Live tuning resets them.
+- **Model:** `timer.extra_us` and `server.extra_us`, CPU time beyond the configured work. The simulator (`sim.js`), the analysis (`rta.js`) and the checks add it to the work; the generated code doesn't burn it, and live tuning ignores it.
+- **Calibration:** extra = measured − `work_us` − Σ mutex `hold_us` (or − `reply_work_us`), rounded up to 10 µs. Because `qcs::busy_us()` burns exactly the configured CPU time (CPU time, not wall time, since this version), the rest is what the code really adds, and calibrating twice gives the same value.
+- **Drift:** while the system runs, a component whose measured CPU time exceeds the model by more than 10% + 20 µs is listed in the proof bar.
+
+`qcs::busy_us()` now uses CPU time, so a preempted period still does all its work, as the simulator and the analysis assume. CPU-load threads use `qcs::busy_wall_us()` (busy a wall-time share of each 10 ms, as simulated).
+
 ## 4c. Mutexes
 
 - **Model:** `mutexes: [{name, protocol: inherit|ceiling|none, ceiling}]` at the top level; per component `locks: [{mutex, hold_us}]`, taken in order every period after the work and before the sends.

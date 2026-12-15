@@ -176,3 +176,5 @@ button#fixbtn { border-color: #a371f7; color: #d2a8ff; }
 .fixpanel li { margin: 2px 0; } .fixpanel li .why { color: var(--dim); font-size: 12px; }
 .fixpanel .row { display: flex; gap: 6px; margin-top: 6px; }
 .fixpanel td.ok { color: var(--ok); } .fixpanel td.bad { color: var(--bad); }
+.proofbar .drift { color: var(--warn); font-size: 12px; }
+button#calbtn { border-color: #58a6ff; color: #79c0ff; }

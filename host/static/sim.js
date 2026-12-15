@@ -154,7 +154,7 @@ const SIM = (() => {
           const sc = comps[tgt.comp];
           const pi = sc.server.priority_inheritance;
           deliver(tgt, {type: "req", client: t, prio: t.prio, runPrio: pi ? t.prio : sc.priority,
-                        left: (sc.server.reply_work_us || 0) + STEP_SEND_US, steps: []}, now);
+                        left: (sc.server.reply_work_us || 0) + (sc.server.extra_us || 0) + STEP_SEND_US, steps: []}, now);
           t.state = "blocked";
           t.blockedOn = tgt.name;
           t.blockStart = now;
@@ -205,7 +205,7 @@ const SIM = (() => {
       comps.forEach((c, ci) => {
         while (now >= nextRelease[ci]) {
           const t = byName[c.name];
-          const steps = [{work: c.timer.work_us}];
+          const steps = [{work: c.timer.work_us + (c.timer.extra_us || 0)}];
           for (const l of c.locks || []) steps.push({lock: l.mutex, hold: l.hold_us});
           for (const s of c.sends) {
             const n = stats[ci].releases;

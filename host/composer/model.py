@@ -17,8 +17,9 @@ validator reports problems instead.
       "user": 0,                          # uid (and gid); 0 = pick 3xx automatically
       "security_type": "",                # "" = qcs_<name>_t
       "abilities": [],                    # extra policy abilities, e.g. ["mem_phys"]
-      "timer":  {"period_us": 0, "work_us": 0, "deadline_us": 0},   # period 0 = no timer
-      "server": {"enabled": false, "reply_work_us": 0, "priority_inheritance": true},
+      "timer":  {"period_us": 0, "work_us": 0, "deadline_us": 0,    # period 0 = no timer
+                 "extra_us": 0},                                     # measured on QNX (Calibrate)
+      "server": {"enabled": false, "reply_work_us": 0, "priority_inheritance": true, "extra_us": 0},
       "resmgr": {"path": "", "priority": 0},                         # "" = none
       "sends":  [{"to": "steering", "kind": "send", "every": 1, "payload": ""}],
       "load":   {"threads": 0, "priority": 10, "duty_pct": 100},
@@ -46,8 +47,11 @@ DEFAULT_COMPONENT = {
     "user": 0,
     "security_type": "",
     "abilities": [],
-    "timer": {"period_us": 0, "work_us": 0, "deadline_us": 0},
-    "server": {"enabled": False, "reply_work_us": 0, "priority_inheritance": True},
+    # extra_us: CPU time measured on QNX beyond the configured work (custom code, kernel
+    # calls), filled in by "Calibrate from QNX". Counted by the simulator, the analysis
+    # and the checks; the generated stand-in work (busy_us) doesn't burn it.
+    "timer": {"period_us": 0, "work_us": 0, "deadline_us": 0, "extra_us": 0},
+    "server": {"enabled": False, "reply_work_us": 0, "priority_inheritance": True, "extra_us": 0},
     "resmgr": {"path": "", "priority": 0},
     "sends": [],
     "locks": [],
@@ -111,11 +115,12 @@ def normalize(model):
         n["policy"] = str(n["policy"]).upper()
         n["cpus"] = [_int(x, 0) for x in (n["cpus"] or []) if str(x).strip() != ""]
         n["user"] = _int(n["user"], 0, 0, 65535)
-        for k in ("period_us", "work_us", "deadline_us"):
+        for k in ("period_us", "work_us", "deadline_us", "extra_us"):
             n["timer"][k] = _int(n["timer"][k], 0, 0)
         n["server"]["enabled"] = bool(n["server"]["enabled"])
         n["server"]["priority_inheritance"] = bool(n["server"]["priority_inheritance"])
         n["server"]["reply_work_us"] = _int(n["server"]["reply_work_us"], 0, 0)
+        n["server"]["extra_us"] = _int(n["server"]["extra_us"], 0, 0)
         n["resmgr"]["path"] = str(n["resmgr"]["path"] or "")
         n["resmgr"]["priority"] = _int(n["resmgr"]["priority"], 0, 0)
         n["load"]["threads"] = _int(n["load"]["threads"], 0, 0, 16)

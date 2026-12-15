@@ -534,6 +534,7 @@ def probe_matrix(m):
 TUNABLE = {("priority",), ("policy",), ("cpus",), ("timer", "period_us"), ("timer", "work_us"),
            ("timer", "deadline_us"), ("server", "reply_work_us"), ("load", "priority"), ("load", "duty_pct")}
 IGNORED = {"label", "description"}  # comments only
+MODEL_ONLY = {("timer", "extra_us"), ("server", "extra_us")}  # measured on QNX: nothing to change there
 
 
 def _flat(d, prefix=()):
@@ -571,7 +572,7 @@ def tune(raw, quiet=False):
         if n not in old:
             continue
         a, b = dict(_flat(old[n])), dict(_flat(x))
-        diff = [k for k in set(a) | set(b) if a.get(k) != b.get(k) and k[0] not in IGNORED]
+        diff = [k for k in set(a) | set(b) if a.get(k) != b.get(k) and k[0] not in IGNORED and k not in MODEL_ONLY]
         live = [k for k in diff if k in TUNABLE]
         # Turning the timer on or off changes the program's structure.
         if ("timer", "period_us") in live and (not a.get(("timer", "period_us")) or not b.get(("timer", "period_us"))):

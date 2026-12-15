@@ -264,7 +264,7 @@ def component_cpp(model, c):
         w("            ThreadCtl(_NTO_TCTL_RUNMASK, reinterpret_cast<void *>(static_cast<uintptr_t>(m)));")
         w("        }")
         w("        const uint32_t duty = comp.load_duty();")
-        w("        if (duty) qcs::busy_us(duty * 100);")
+        w("        if (duty) qcs::busy_wall_us(duty * 100);")
         w("        if (duty < 100) usleep((100 - duty) * 100);")
         w("    }")
         w("}")

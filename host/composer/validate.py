@@ -57,7 +57,7 @@ def validate(model):
                 out.append(_f("warning", n, "period", f"Period {t['period_us']} µs is very short.",
                               "Timer resolution and scheduling overhead make periods below about 100 µs unreliable "
                               "in a VM."))
-            work = t["work_us"] + sum(x["hold_us"] for x in c.get("locks", []))
+            work = t["work_us"] + t.get("extra_us", 0) + sum(x["hold_us"] for x in c.get("locks", []))
             if work >= t["period_us"]:
                 out.append(_f("error", n, "overload", f"Work per period ({work} µs, with mutex hold times) is not less than the "
                               f"period ({t['period_us']} µs).", "The component can never finish one period before "
@@ -220,7 +220,7 @@ def validate(model):
                               f"{b['timer']['period_us']} µs) but lower priority ({a['priority']} vs {b['priority']}).",
                               "Rate-monotonic scheduling gives shorter periods higher priorities. It's the optimal "
                               "fixed-priority order for periodic tasks."))
-    util = sum((c["timer"]["work_us"] + sum(x["hold_us"] for x in c.get("locks", []))) / c["timer"]["period_us"]
+    util = sum((c["timer"]["work_us"] + c["timer"].get("extra_us", 0) + sum(x["hold_us"] for x in c.get("locks", []))) / c["timer"]["period_us"]
                for c in timed if c["timer"]["period_us"])
     load = sum(c["load"]["threads"] * c["load"]["duty_pct"] / 100 for c in comps)
     if timed:
