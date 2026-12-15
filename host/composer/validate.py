@@ -40,6 +40,23 @@ def validate(model):
                           "name_attach() would fail for the second one: a name can be registered only once."))
         seen.add(n)
 
+        prog = c.get("program") or {}
+        if prog.get("path") or prog.get("upload"):
+            for k, rx in (("path", r"[A-Za-z0-9_./+-]*"), ("upload", r"[A-Za-z0-9_./+~-]*"), ("args", r"[A-Za-z0-9_./=:,+@ -]*")):
+                if not re.fullmatch(rx, prog.get(k, "")):
+                    out.append(_f("error", n, "program", f"Program {k} '{prog.get(k)}' has characters the start script can't use safely.",
+                                  "Use letters, digits and . / _ - + (and = : , @ spaces in arguments): the value goes into a shell script."))
+            if prog.get("path") and not prog["path"].startswith("/"):
+                out.append(_f("error", n, "program", "The program path on the target must be absolute (e.g. /usr/bin/myapp).",
+                              "start.sh runs from the system's folder; give the full path, or use 'upload' for a file on this PC."))
+            out.append(_f("info", n, "program", "An existing program: start.sh runs it with this component's priority, "
+                          "runmask, user and security type (on -p … -R … -T … -u …).",
+                          "Its timing in the model (period, work, sends) describes it for the simulator and the analysis; "
+                          "the program itself decides what it does. Calibrate from QNX measures its CPU share."))
+            if any(c["code"].get(k) for k in c["code"]) or c.get("locks"):
+                out.append(_f("warning", n, "program", "Custom code and mutex locks aren't used for an existing program.",
+                              "Nothing is generated for it; model its timing instead."))
+
         p, pol = c["priority"], c["policy"]
         if pol not in ("FIFO", "RR", "OTHER"):
             out.append(_f("error", n, "policy", f"Unknown policy '{pol}'.", "Use FIFO, RR or OTHER."))

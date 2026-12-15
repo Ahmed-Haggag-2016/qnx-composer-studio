@@ -291,6 +291,12 @@ void names_json(std::string &s) {
     appendf(s, "],\"shm_total\":%u", count);
 }
 
+struct Watched {
+    std::string program;
+    pid_t pid;
+};
+std::map<std::string, Watched> g_watch;  // component name -> existing program
+
 // Our own cost: CPU time of each "get" (this monitor is platform load at priority 60
 // for everything below it; the Studio adds it to the analysis).
 double g_get_cpu_us = 0, g_get_cpu_max_us = 0;
@@ -414,8 +420,61 @@ std::string snapshot() {
         }
         s += "]}";
     }
+    // Existing programs the Studio runs as components ("watch"): found by program name.
+    s += "],\"external\":[";
+    bool xf = true;
+    for (auto &[comp, w] : g_watch) {
+        if (w.pid <= 0 || (kill(w.pid, 0) == -1 && errno == ESRCH)) {
+            w.pid = 0;
+            if (DIR *d = opendir("/proc")) {
+                while (dirent *e = readdir(d)) {
+                    if (e->d_name[0] < '1' || e->d_name[0] > '9') continue;
+                    const pid_t pid = std::atoi(e->d_name);
+                    if (proc_name(pid) == w.program) { w.pid = pid; break; }
+                }
+                closedir(d);
+            }
+        }
+        s += xf ? "{\"name\":" : ",{\"name\":";
+        xf = false;
+        esc(s, comp.c_str(), comp.size());
+        s += ",\"program\":";
+        esc(s, w.program.c_str(), w.program.size());
+        appendf(s, ",\"pid\":%d,\"alive\":%s,\"threads\":[", w.pid, w.pid > 0 ? "true" : "false");
+        bool tf = true;
+        if (w.pid > 0)
+            each_thread(w.pid, [&](const procfs_status &t) {
+                const double share = cpu_share(w.pid, t.tid, t.sutime, wall);
+                const bool blocked = t.state == STATE_SEND || t.state == STATE_REPLY;
+                appendf(s,
+                        "%s{\"tid\":%d,\"prio\":%u,\"real_prio\":%u,\"policy\":%u,\"state\":\"%s\",\"cpu\":%u,"
+                        "\"cpu_pct\":%.1f,\"blocked_pid\":%d,\"blocked_ms\":%.1f}",
+                        tf ? "" : ",", t.tid, t.priority, t.real_priority, t.policy, state_name(t.state), t.last_cpu,
+                        share * 100.0, blocked ? t.blocked.connect.pid : 0, static_cast<double>(t.nsec_since_block) / 1e6);
+                tf = false;
+            });
+        s += ']';
+        if (w.pid > 0) resources_json(s, w.pid);
+        s += '}';
+    }
     s += "]}\n";
     return s;
+}
+
+// watch comp=program,comp2=program2 : report these existing programs in "get".
+std::string watch(const std::string &line) {
+    g_watch.clear();
+    std::string rest = line.size() > 6 ? line.substr(6) : "";
+    size_t i = 0;
+    while (i < rest.size() && g_watch.size() < 16) {
+        size_t j = rest.find(',', i);
+        std::string item = rest.substr(i, j == std::string::npos ? std::string::npos : j - i);
+        size_t eq = item.find('=');
+        if (eq != std::string::npos && eq > 0 && eq + 1 < item.size()) g_watch[item.substr(0, eq)] = {item.substr(eq + 1), 0};
+        if (j == std::string::npos) break;
+        i = j + 1;
+    }
+    return "ok " + std::to_string(g_watch.size()) + "\n";
 }
 
 // Hardware and OS layer.
@@ -659,6 +718,7 @@ bool serve(int c, std::string &buf) {
         std::string out = line == "get"                   ? snapshot()
                           : line == "stopall"             ? stopall()
                           : line == "scan"                ? scan()
+                          : line.compare(0, 6, "watch ") == 0 ? watch(line)
                           : line.compare(0, 5, "tune ") == 0 ? tune(line)
                                                             : "error unknown command\n";
         if (line == "get") {

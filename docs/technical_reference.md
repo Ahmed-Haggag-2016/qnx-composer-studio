@@ -103,6 +103,10 @@ JSON. Every field has a default (see [`host/composer/model.py`](../host/composer
 
 `host/static/report.js` `REPORT.build()` writes the report in the browser, from the checked model, the findings, the generated files (as built, hand edits included), the simulation, `RTA.analyse()`, the live snapshot (only if this system runs) and `GET /api/report-info` (git commit, `q++ -V`, `uname` of host and target, image mode, policy probes and comparison, which system the secure image enforces). Hashes use `crypto.subtle` SHA-256 over the same text the build writes to `work/<system>/`, so `sha256sum work/<system>/*` must match. Probe results only appear when the secure image enforces this system's policy. The Studio keeps what runs in `work/.running.json`, so a restarted Studio still knows the running system and its probes.
 
+## 4b7. Existing programs
+
+`program: {path, args, upload}` on a component. Non-empty: `codegen.external(c)`; no `.cpp`, not in the Makefile; `start.sh` uses `on -p <prio><f|r|o> [-R <mask>] -T <type> -u <uid>:<uid> <path or ./upload> <args>`; `stop.sh` slays it by program name; the buildfile lists it. The Studio copies `upload` with the system and sends `watch component=program,…` to `qcs_monitor`, which finds the process by program name and reports its threads and kernel resources in `get` (`external`); `/api/live` shows them as components (`external: true`, no tick statistics). Calibration uses CPU share × period as its work. Values are checked before they go into a shell script (`validate.py`, rule `program`). Live tuning lists it as needing Run on QNX (it has no `apply_tune`).
+
 ## 4b6. Kernel costs and platform load
 
 `runtime/qcs_bench.cpp` (`POST /api/bench`), all threads on CPU0 at priorities 200–250:

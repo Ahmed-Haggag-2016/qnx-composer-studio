@@ -24,6 +24,8 @@ validator reports problems instead.
       "sends":  [{"to": "steering", "kind": "send", "every": 1, "payload": ""}],
       "load":   {"threads": 0, "priority": 10, "duty_pct": 100},
       "locks":  [{"mutex": "bus", "hold_us": 200}],                 # every period, after the work
+      "program": {"path": "", "args": "", "upload": ""},            # an existing binary instead of
+                                                                     # generated code (see below)
       "code":   {"includes": "", "globals": "", "init": "", "tick": "", "message": "",
                  "pulse": "", "write": ""}
   }],
@@ -55,6 +57,10 @@ DEFAULT_COMPONENT = {
     "resmgr": {"path": "", "priority": 0},
     "sends": [],
     "locks": [],
+    # An existing program instead of generated code: path on the target, or a host file
+    # to upload ("upload"); started by start.sh with the component's priority, runmask,
+    # user and security type. The model's timing describes it for the analysis.
+    "program": {"path": "", "args": "", "upload": ""},
     "load": {"threads": 0, "priority": 10, "duty_pct": 100},
     "code": {k: "" for k in CODE_HOOKS},
 }
@@ -157,6 +163,7 @@ def normalize(model):
         for x in n["locks"]:
             x["mutex"] = str(x["mutex"])
             x["hold_us"] = _int(x["hold_us"], 0, 0)
+        n["program"] = {k: str(n["program"].get(k, "") or "").strip() for k in ("path", "args", "upload")}
         n["abilities"] = [str(a) for a in (n["abilities"] or [])]
         n["code"] = {k: str(n["code"].get(k, "") or "") for k in CODE_HOOKS}
         out["components"].append(n)

@@ -57,6 +57,25 @@ class Examples(unittest.TestCase):
             self.assertIn("allow user_root_t", files["policy.pol"])
 
 
+class ExistingProgram(unittest.TestCase):
+    def test_start_line_and_no_generated_code(self):
+        m = tpl("06_vehicle_ecu")
+        raw = json.loads((ROOT / "templates" / "06_vehicle_ecu.json").read_text())["model"]
+        raw["components"].append({"name": "camera", "priority": 25, "policy": "RR", "cpus": [1],
+                                  "timer": {"period_us": 10000, "work_us": 1000}, "program": {"path": "/usr/bin/camera", "args": "-r 30"}})
+        m = M.normalize(raw)
+        files = codegen.generate(m)
+        self.assertNotIn("camera.cpp", files)
+        self.assertNotIn("camera", files["Makefile"].split("BINS")[1].splitlines()[0])
+        self.assertIn("on -p 25r -R 0x2 -T qcs_camera_t -u 307:307 /usr/bin/camera -r 30", files["start.sh"])
+        self.assertIn("camera", files["stop.sh"])
+        self.assertIn("type qcs_camera_t;", files["policy.pol"])
+        self.assertTrue(rta.analyse(m)["camera"])  # in the analysis like any component
+        bad = json.loads(json.dumps(raw))
+        bad["components"][-1]["program"]["args"] = "; rm -rf /"
+        self.assertTrue(any(f["rule"] == "program" and f["level"] == "error" for f in V.validate(M.normalize(bad))))
+
+
 class Policy(unittest.TestCase):
     def test_merge_removes_recorded_component_rules(self):
         rec = ("type default_rules;\ntype user_root_t;\ntype qcs_brake_t;\n\n# === Rules for type qcs_brake_t ============\n"

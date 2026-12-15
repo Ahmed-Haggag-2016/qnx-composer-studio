@@ -281,6 +281,12 @@ function renderForm() {
         <button class="small" data-dellock="${i}" title="remove">×</button></div>`).join("")}
       <button class="small" id="addlock"${(model.mutexes || []).length ? "" : " disabled title=\"add a mutex under System first\""}>+ Add lock</button>
     </fieldset>
+    <fieldset><legend>existing program (instead of generated code)</legend>
+      ${field("path on QNX", "program.path", "text", {hint: "e.g. /usr/bin/myapp · empty = generate code"})}
+      ${field("or upload", "program.upload", "text", {hint: "a QNX binary on this PC, copied to the target"})}
+      ${field("arguments", "program.args", "text")}
+      <div class="codehint">start.sh runs it with this component's priority, policy, CPUs, user and security type (<code>on -p … -R … -T … -u …</code>). The timing above describes it for the simulator and the analysis; 📏 Calibrate measures its CPU share.</div>
+    </fieldset>
     <fieldset><legend>resource manager (resmgr_attach)</legend>
       ${field("path", "resmgr.path", "text", {hint: "e.g. /dev/body · empty = none"})}
       ${field("thread priority", "resmgr.priority", "number", {min: 0, hint: "0 = component's"})}
@@ -716,7 +722,9 @@ function renderSimTable() {
       <td class="${per ? cls(s.missRate > 0, s.missRate === 0) : ""}">${per ? s.missRate.toFixed(0) : "–"}</td>
       <td class="${cls(s.blockedMax > (per || 1e12) / 2, false)}">${s.blockedMax ? fmtUs(s.blockedMax) : "–"}</td>
       <td>${(s.cpuShare * 100).toFixed(0)}%</td>`;
-    if (running) {
+    if (running && r && r.external) {
+      h += `<td class="real" colspan="3">existing program · CPU ${(r.cpu_pct || 0).toFixed(1)}%${per ? ` ≈ ${fmtUs((r.cpu_pct || 0) / 100 * per)} per period` : ""}</td>`;
+    } else if (running) {
       h += r ? `<td class="real">${per ? fmtUs(r.resp_max_us) : "–"}</td><td class="real">${per ? (liveRates[c.name] ?? 0).toFixed(0) : "–"}</td><td class="real">${r.lat_max_us ? fmtUs(r.lat_max_us) : "–"}</td>`
              : `<td colspan="3" style="color:var(--dim)">not running</td>`;
     }
@@ -837,6 +845,14 @@ function calibration(which) {
     const r = by[c.name];
     if (!r || !r.alive) continue;
     const label = labelOf(c);
+    if (r.external && c.timer.period_us && r.cpu_pct != null) {
+      // An existing program: no tick markers, so CPU share × period is its work.
+      const holds = (c.locks || []).reduce((a, l) => a + l.hold_us, 0);
+      const measured = r.cpu_pct / 100 * c.timer.period_us;
+      rows.push({name: c.name, label, what: "CPU share × period (existing program)", field: "timer.work_us", from: c.timer.work_us, to: q10(measured),
+                 measured, modelled: c.timer.work_us + (c.timer.extra_us || 0), base: 0, drift: measured > (c.timer.work_us + (c.timer.extra_us || 0)) * 1.1 + 20});
+      continue;
+    }
     if (c.timer.period_us && r.ticks > 20 && r.exec_max_us != null) {
       const holds = (c.locks || []).reduce((a, l) => a + l.hold_us, 0);
       const measured = which === "max" ? r.exec_max_us : which === "p99" ? Math.min(r.exec_p99_us || r.exec_max_us, r.exec_max_us) : r.exec_avg_us;

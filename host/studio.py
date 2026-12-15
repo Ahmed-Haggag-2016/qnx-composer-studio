@@ -302,7 +302,16 @@ class Job:
         if rc != 0:
             self.say("✗ can't reach the QNX VM over SSH. Is it running? (vm/run_vm.sh develop)")
             return False
-        files = [str(out / n) for n in names] + [str(out / "start.sh"), str(out / "stop.sh")]
+        ext = [x for x in m["components"] if codegen.external(x)]
+        files = [str(out / x["name"]) for x in m["components"] if not codegen.external(x)]
+        for x in ext:  # existing programs: upload the host file, or use the path already on the target
+            if x["program"]["upload"]:
+                up = Path(os.path.expanduser(x["program"]["upload"]))
+                if not up.is_file():
+                    self.say(f"✗ {x['name']}: {up} doesn't exist on this PC")
+                    return False
+                files.append(str(up))
+        files += [str(out / "start.sh"), str(out / "stop.sh")]
         r = subprocess.run(SCP + files + [f"root@127.0.0.1:/data/qcs/{sysn}/"], stdin=subprocess.DEVNULL,
                            capture_output=True, text=True, timeout=60)
         if r.returncode != 0:
@@ -316,6 +325,8 @@ class Job:
            "./qcs_monitor </dev/null >/tmp/qcs_monitor.log 2>&1 & fi")
         self.say(f"3/4 copied to /data/qcs/{sysn}/ on the VM")
         rc, o = vm(f"cd /data/qcs/{sysn} && chmod +x * && ./start.sh", timeout=40)
+        # Existing programs: the monitor reports them by program name.
+        LIVE.call("watch " + ",".join(f"{x['name']}={codegen.program_name(x)}" for x in ext) if ext else "watch ")
         with self.lock:
             self.system, self.names = sysn, names
             self.model, self.edited = json.loads(json.dumps(m)), list(c["edited"])
@@ -471,7 +482,7 @@ class Job:
             d = json.loads((WORK / ".running.json").read_text())
         except (OSError, ValueError):
             return
-        live = LIVE.get()
+        live = live_view()
         alive = {c["name"] for c in live.get("components", []) if c.get("alive")}
         if d.get("names") and set(d["names"]) <= alive:
             self.system, self.names, self.model, self.edited = d["system"], d["names"], d["model"], d.get("edited", [])
@@ -619,6 +630,9 @@ def tune(raw, quiet=False):
             rebuild.append({"component": n, "fields": other})
         if not live:
             continue
+        if codegen.external(x):
+            rebuild.append({"component": n, "fields": ["existing program: Run on QNX restarts it with the new settings"]})
+            continue
         if f"{n}.cpp" in edited and "apply_tune" not in m["overrides"].get(f"{n}.cpp", ""):
             rebuild.append({"component": n, "fields": [f"{n}.cpp is edited by hand without apply_tune()"]})
             continue
@@ -683,6 +697,25 @@ class Live:
 
 
 LIVE = Live()
+
+
+def live_view():
+    """The monitor's snapshot, with existing programs shown as components (no tick
+    statistics: they have no generated runtime, so CPU share and threads only)."""
+    d = LIVE.get()
+    for x in d.pop("external", []) if isinstance(d, dict) else []:
+        th = x.get("threads") or []
+        main = th[0] if th else {}
+        d.setdefault("components", []).append({
+            "name": x["name"], "external": True, "program": x["program"], "pid": x["pid"], "alive": x["alive"],
+            "prio": main.get("real_prio", 0), "policy": main.get("policy", 0), "runmask": 0, "period_us": 0,
+            "deadline_us": 0, "work_us": 0, "ticks": 0, "misses": 0, "msgs_out": 0, "msgs_in": 0, "pulses_out": 0,
+            "pulses_in": 0, "send_errors": 0, "jit_us": 0, "jit_max_us": 0, "jit_win_us": 0, "resp_us": 0,
+            "resp_max_us": 0, "lat_us": 0, "lat_max_us": 0, "state": 0, "value": 0, "value_label": "", "age_ms": 0,
+            "peer": "", "peers": [], "locks": [], "events": [], "threads": th, "res": x.get("res"),
+            "cpu_pct": sum(t.get("cpu_pct", 0) for t in th), "tune_gen": 0, "tune_err": "",
+            "exec_us": 0, "exec_max_us": 0, "exec_avg_us": 0, "exec_p99_us": 0, "reqs": 0})
+    return d
 
 
 class Threads(threading.Thread):
@@ -858,7 +891,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/job":
             return self._send(200, JOB.snapshot())
         if path == "/api/live":
-            return self._send(200, LIVE.get())
+            return self._send(200, live_view())
         if path == "/api/threads":
             return self._send(200, {"rows": THREADS.rows, "error": THREADS.error,
                                     "age_s": round(time.time() - THREADS.t, 1) if THREADS.t else None})
