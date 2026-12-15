@@ -1,0 +1,58 @@
+{
+  "title": "2 \u00b7 Client and server (MsgSend)",
+  "summary": "A 1 kHz control loop asks a filter server for a value every period, while a display polls it too.",
+  "lesson": "MsgSend() blocks the client until the server replies. With priority inheritance the server runs at its client's priority while serving it. Try turning inheritance off.",
+  "model": {
+    "system": {
+      "name": "clientserver",
+      "cpus": 2
+    },
+    "components": [
+      {
+        "name": "control",
+        "priority": 60,
+        "policy": "FIFO",
+        "timer": {
+          "period_us": 1000,
+          "work_us": 150,
+          "deadline_us": 1000
+        },
+        "sends": [
+          {
+            "to": "filter",
+            "kind": "send",
+            "every": 1,
+            "payload": "next sample"
+          }
+        ]
+      },
+      {
+        "name": "filter",
+        "priority": 20,
+        "server": {
+          "enabled": true,
+          "reply_work_us": 80,
+          "priority_inheritance": true
+        },
+        "code": {
+          "message": "reply.value = comp.value();\ncomp.set_value(comp.value() * 0.9 + 1.0, \"filtered\");"
+        }
+      },
+      {
+        "name": "display",
+        "priority": 10,
+        "timer": {
+          "period_us": 50000,
+          "work_us": 2000
+        },
+        "sends": [
+          {
+            "to": "filter",
+            "kind": "send",
+            "every": 1
+          }
+        ]
+      }
+    ]
+  }
+}

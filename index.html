@@ -1,0 +1,135 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>QNX Composer Studio</title>
+<link rel="stylesheet" href="style.css">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<style>#webbanner{background:#2a2060;color:#e6e3ff;padding:5px 14px;font-size:13px;border-bottom:1px solid #7c6cff}#webbanner a{color:#c9c0ff}</style>
+<meta name="description" content="QNX Composer Studio web demo (built from 06c8f1a)">
+</head>
+<body>
+<header>
+  <h1>QNX <span>Composer</span> Studio</h1>
+  <select id="tpl" title="Load an example"><option value="">Examples…</option></select>
+  <button id="new" title="Start an empty system, in C or C++">New ▾</button>
+  <button id="import" title="Open a model file">Open…</button>
+  <button id="export" title="Save the model as a file">Save…</button>
+  <input type="file" id="file" accept=".json" hidden>
+  <span style="width:8px"></span>
+  <button id="undo" title="Undo (Ctrl+Z)">↶</button>
+  <button id="redo" title="Redo (Ctrl+Shift+Z)">↷</button>
+  <button id="histbtn" title="History">History</button>
+  <button id="reportbtn" title="Evidence report: model, checks, guaranteed bounds, simulation, QNX measurements, enforced policy and file hashes in one HTML file (print it to PDF)">🧾 Report</button>
+  <span class="grow"></span>
+  <span id="checkpill" class="pill">checking…</span>
+  <button id="run" class="primary" title="Generate, build with q++, deploy to the QNX VM and run">▶ Run on QNX</button>
+  <button id="tunelive" title="Apply priority, policy, CPUs, period, work, deadline, reply work and CPU load to the running system without a rebuild (via qcs_monitor)" disabled>⚡ Apply live</button>
+  <label class="autotune" title="While a system runs on QNX, apply every saved change live automatically"><input type="checkbox" id="autotune"> auto</label>
+  <button id="stop" class="danger">■ Stop</button>
+  <span id="runpill" class="pill">QNX: not running</span>
+  <span class="scale" title="Text and panel size"><button class="small" id="scaledn">A−</button><button class="small" id="uiscale">100%</button><button class="small" id="scaleup">A+</button></span>
+</header>
+<div id="newmenu" class="menu" hidden><h2>New system</h2>
+  <button class="newopt" data-newlang="c"><b>C</b><span>the usual language for embedded and QNX work: <code>task1.c</code>, built with <code>qcc</code></span></button>
+  <button class="newopt" data-newlang="cpp"><b>C++</b><span><code>task1.cpp</code>, built with <code>q++</code></span></button>
+  <div class="hint" style="margin-top:6px">You can change it later for the whole system (System → language) or per component; custom code is converted.</div></div>
+<div id="histmenu" class="menu" hidden><h2>History (click a step to go back to it)</h2><div class="history" id="history"></div></div>
+<main>
+  <!-- 1. Model -->
+  <section class="col">
+    <nav class="tabs" id="ltabs"><button data-t="form" class="on">Configure</button><button data-t="json">JSON (by hand)</button><button class="maxbtn" title="Maximize this panel">⤢</button></nav>
+    <div class="pane" id="p-form"></div>
+    <div class="pane" id="p-json" hidden>
+      <div class="filebar"><button class="small primary" id="jsonapply" disabled title="Apply (Ctrl+S)">Apply</button>
+        <button class="small" id="jsonrevert">Revert</button><span class="err" id="jsonerr"></span></div>
+      <textarea id="json" spellcheck="false"></textarea>
+    </div>
+  </section>
+  <div class="splitter" title="Drag to resize · double-click to reset"></div>
+  <!-- 2. Simulator + checks -->
+  <section class="col">
+    <nav class="tabs" id="mtabs"><button data-t="sim" class="on">Simulator</button><button data-t="runtime">Runtime (live)</button><button data-t="checks">Checks <span id="ncheck"></span></button><button class="maxbtn" title="Maximize this panel">⤢</button></nav>
+    <div class="pane" id="p-sim">
+      <div id="lesson"></div>
+      <div class="simbar">
+        <span>Window</span>
+        <select id="win"><option value="10">10 ms</option><option value="20">20 ms</option><option value="50" selected>50 ms</option><option value="100">100 ms</option><option value="200">200 ms</option></select>
+        <button class="small" id="zout" title="Zoom out">−</button><button class="small" id="zin" title="Zoom in">+</button>
+        <span>lanes</span><input type="range" id="lanes" min="14" max="44" value="20" title="Lane height">
+        <button class="small" id="tracebtn" title="Capture ~0.4 s of real scheduling on QNX with tracelogger (kernel calls and interrupts filtered) and show it under the simulation, same time scale">📼 Trace on QNX</button>
+        <span class="stat" id="simstat"></span>
+      </div>
+      <canvas id="timeline"></canvas>
+      <div class="legend"><span><i style="background:#3fb950"></i>running</span><span><i style="background:#d29922"></i>ready, waiting for a CPU</span>
+        <span><i style="background:#f85149"></i>blocked (MsgSend or mutex)</span><span><i style="background:#58a6ff55"></i>CPU load threads</span>
+        <span>▼ timer release</span><span style="margin-left:auto">wheel: zoom · drag: pan · double-click: reset</span></div>
+      <div class="tracehdr" id="tracehdr" hidden></div>
+      <canvas id="qtimeline" hidden></canvas>
+      <div class="proofbar" id="proofbar"></div>
+      <div class="fixpanel" id="fixpanel" hidden></div>
+      <h2>Predicted by the simulator <span id="realhdr"></span></h2>
+      <table class="t" id="simtable"></table>
+      <h2>Top findings</h2>
+      <div class="findings" id="topfind"></div>
+    </div>
+    <div class="pane" id="p-runtime" hidden></div>
+    <div class="pane findings" id="p-checks" hidden></div>
+  </section>
+  <div class="splitter" title="Drag to resize · double-click to reset"></div>
+  <!-- 3. Generated code + QNX -->
+  <section class="col">
+    <nav class="tabs" id="rtabs"><button data-t="code" class="on">Generated code</button><button data-t="qnx">QNX (live)</button><button data-t="activity" title="Every change made in the Studio and every action on QNX, hash-chained">Activity</button><button class="maxbtn" title="Maximize this panel">⤢</button></nav>
+    <div class="pane" id="p-code">
+      <div class="filebar"><select id="files"></select><span class="badge" id="edited"></span>
+        <button class="small" id="revert" hidden>Revert to generated</button>
+        <span class="grow" style="flex:1"></span><button class="small" id="copy">Copy</button><button class="small" id="dl">Download</button></div>
+      <div class="cc-status" id="fcc"></div>
+      <textarea id="code" spellcheck="false"></textarea>
+    </div>
+    <div class="pane" id="p-activity" hidden>
+      <div class="actbar"><span id="actstate" class="pill">activity log</span>
+        <select id="actfilter"><option value="">everything</option><option value="edit">model changes</option><option value="qnx">QNX actions</option><option value="report">reports</option></select>
+        <span class="grow" style="flex:1"></span><button class="small" id="actexport" title="Download work/activity.jsonl">Export</button></div>
+      <div class="hint" style="margin:4px 0 8px">Every change made in the Studio (with the exact fields, old → new) and every action on QNX with its result. Kept by the server in <code>work/activity.jsonl</code>; each entry carries the SHA-256 of the previous one, so a changed or deleted line breaks the chain, and the SHA-256 of the model at that moment (as in the evidence report).</div>
+      <div id="actlist"></div>
+    </div>
+    <div class="pane" id="p-qnx" hidden>
+      <h2>Kernel costs</h2>
+      <div class="secbar"><button class="small" id="benchbtn" title="Run qcs_bench on the target (about 10 s, above every application priority): MsgSend round trip, pulse delivery and context switch, timer release jitter. Then use them in the model, so the simulator and the guaranteed bound include them.">⏱ Measure kernel costs</button>
+        <span class="hint" id="benchhint">what the model otherwise assumes: MsgSend 3 µs, pulse 5 µs, no jitter, free context switches</span></div>
+      <div id="benchbox" hidden></div>
+      <h2>Import from QNX</h2>
+      <div class="secbar"><button class="small" id="scanbtn" title="Read every process on the QNX target (threads, priorities, runmasks, CPU use over 1 s, channels, timers, connections, registered names) and turn the ones you pick into a model">⇩ Import a running system…</button>
+        <span class="hint" id="scanhint">works on any process, not only the Studio's</span></div>
+      <div id="scanbox" hidden></div>
+      <h2>Security policy</h2>
+      <div class="secbar">
+        <span id="secmode" class="pill">image: ?</span>
+        <button class="small" id="enforce" title="Build a QNX image that enforces this system's generated policy (the image's own services as recorded by secpolgenerate), boot it, run the system on it and probe what the policy denies">🔒 Enforce policy on QNX</button>
+        <button class="small" id="todevelop" title="Boot the develop image again (policy recorded, not enforced)">Back to develop image</button>
+      </div>
+      <table class="t" id="probes"></table>
+      <h2>Build and deploy</h2>
+      <div id="runlog">Press “Run on QNX” to generate, build with q++ and run this system on the QNX 8.0 VM.</div>
+      <h2>Measured on QNX</h2>
+      <table class="t" id="livetable"></table>
+      <h2>QNX thread state (pidin) <span id="thrage" style="text-transform:none;letter-spacing:0"></span></h2>
+      <table class="t" id="thr"></table>
+      <h2>Component log</h2>
+      <div id="events"></div>
+    </div>
+  </section>
+</main>
+<script src="https://cdn.jsdelivr.net/pyodide/v0.26.4/full/pyodide.js"></script>
+<script src="web.js"></script>
+<script src="sim.js"></script>
+<script src="rta.js"></script>
+<script src="fix.js"></script>
+<script src="report.js"></script>
+<script src="runtime.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

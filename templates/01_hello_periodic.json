@@ -1,0 +1,44 @@
+{
+  "title": "1 \u00b7 Hello, periodic task",
+  "summary": "One component that wakes up every 10 ms, does 1 ms of work, and pulses a logger.",
+  "lesson": "A QNX timer delivers a pulse to the component's channel; MsgReceive() wakes it at the pulse's priority. Try changing the period or the work.",
+  "model": {
+    "system": {
+      "name": "hello",
+      "cpus": 2
+    },
+    "components": [
+      {
+        "name": "sensor",
+        "description": "Reads a sensor every 10 ms",
+        "priority": 30,
+        "policy": "FIFO",
+        "timer": {
+          "period_us": 10000,
+          "work_us": 1000
+        },
+        "sends": [
+          {
+            "to": "logger",
+            "kind": "pulse",
+            "every": 10
+          }
+        ],
+        "code": {
+          "tick": "comp.set_value(static_cast<double>(tick), \"samples\");"
+        }
+      },
+      {
+        "name": "logger",
+        "description": "Counts pulses",
+        "priority": 10,
+        "server": {
+          "enabled": true
+        },
+        "code": {
+          "pulse": "comp.set_value(comp.value() + 1, \"pulses\");"
+        }
+      }
+    ]
+  }
+}

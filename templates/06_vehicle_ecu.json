@@ -1,0 +1,125 @@
+{
+  "title": "6 \u00b7 Vehicle ECU",
+  "summary": "Brake and steering control, ADAS planning, an actuator driver as a resource manager, logging, and infotainment load on one 2-CPU ECU.",
+  "lesson": "A realistic mixed-criticality layout: safety loops above 63 on CPU0, infotainment load confined to CPU1, the actuator as /dev/actuator, logging by pulses so nothing waits for it.",
+  "model": {
+    "system": {
+      "name": "ecu",
+      "cpus": 2,
+      "description": "Mixed-criticality vehicle ECU"
+    },
+    "components": [
+      {
+        "name": "brake",
+        "description": "Brake-by-wire loop",
+        "priority": 90,
+        "policy": "FIFO",
+        "cpus": [
+          0
+        ],
+        "timer": {
+          "period_us": 1000,
+          "work_us": 150,
+          "deadline_us": 1000
+        },
+        "sends": [
+          {
+            "to": "actuator",
+            "kind": "send",
+            "every": 1,
+            "payload": "brake torque"
+          },
+          {
+            "to": "logger",
+            "kind": "pulse",
+            "every": 100
+          }
+        ]
+      },
+      {
+        "name": "steering",
+        "description": "Steering loop",
+        "priority": 80,
+        "policy": "FIFO",
+        "cpus": [
+          0
+        ],
+        "timer": {
+          "period_us": 2000,
+          "work_us": 300,
+          "deadline_us": 2000
+        },
+        "server": {
+          "enabled": true,
+          "reply_work_us": 30
+        },
+        "sends": [
+          {
+            "to": "actuator",
+            "kind": "send",
+            "every": 1,
+            "payload": "steering angle"
+          }
+        ]
+      },
+      {
+        "name": "actuator",
+        "description": "Actuator driver (resource manager)",
+        "priority": 40,
+        "server": {
+          "enabled": true,
+          "reply_work_us": 40,
+          "priority_inheritance": true
+        },
+        "resmgr": {
+          "path": "/dev/actuator"
+        },
+        "code": {
+          "message": "reply.value = comp.value();"
+        }
+      },
+      {
+        "name": "adas",
+        "description": "ADAS planner",
+        "priority": 30,
+        "policy": "RR",
+        "timer": {
+          "period_us": 20000,
+          "work_us": 4000,
+          "deadline_us": 20000
+        },
+        "sends": [
+          {
+            "to": "steering",
+            "kind": "send",
+            "every": 1,
+            "payload": "lane target"
+          }
+        ]
+      },
+      {
+        "name": "logger",
+        "priority": 12,
+        "server": {
+          "enabled": true
+        },
+        "code": {
+          "pulse": "comp.set_value(comp.value() + 1, \"brake samples\");"
+        }
+      },
+      {
+        "name": "infotainment",
+        "description": "Media and maps",
+        "priority": 10,
+        "cpus": [
+          1
+        ],
+        "load": {
+          "threads": 2,
+          "priority": 10,
+          "duty_pct": 70
+        }
+      }
+    ]
+  }
+}

@@ -1,0 +1,47 @@
+{
+  "title": "7 \u00b7 Deadlock",
+  "summary": "Two components that both wait for each other with MsgSend.",
+  "lesson": "The checker reports the cycle before you build. Change one of the sends to a pulse to break it.",
+  "model": {
+    "system": {
+      "name": "deadlock",
+      "cpus": 2
+    },
+    "components": [
+      {
+        "name": "alpha",
+        "priority": 20,
+        "timer": {
+          "period_us": 10000,
+          "work_us": 100
+        },
+        "server": {
+          "enabled": true
+        },
+        "sends": [
+          {
+            "to": "beta",
+            "kind": "send"
+          }
+        ]
+      },
+      {
+        "name": "beta",
+        "priority": 20,
+        "timer": {
+          "period_us": 10000,
+          "work_us": 100
+        },
+        "server": {
+          "enabled": true
+        },
+        "sends": [
+          {
+            "to": "alpha",
+            "kind": "send"
+          }
+        ]
+      }
+    ]
+  }
+}

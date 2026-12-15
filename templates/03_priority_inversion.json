@@ -1,0 +1,48 @@
+{
+  "title": "3 \u00b7 Priority inversion",
+  "summary": "A high-priority controller depends on a low-priority driver, while medium-priority media playback fills both CPUs.",
+  "lesson": "Priority inheritance is OFF on the driver's channel (_NTO_CHF_FIXED_PRIORITY), so the driver keeps priority 5 while serving the controller at 50, and the media load at 10 starves it. Turn inheritance ON to fix it.",
+  "model": {
+    "system": {
+      "name": "inversion",
+      "cpus": 2
+    },
+    "components": [
+      {
+        "name": "controller",
+        "priority": 50,
+        "policy": "FIFO",
+        "timer": {
+          "period_us": 10000,
+          "work_us": 500,
+          "deadline_us": 10000
+        },
+        "sends": [
+          {
+            "to": "driver",
+            "kind": "send"
+          }
+        ]
+      },
+      {
+        "name": "driver",
+        "priority": 5,
+        "server": {
+          "enabled": true,
+          "reply_work_us": 300,
+          "priority_inheritance": false
+        }
+      },
+      {
+        "name": "media",
+        "description": "Media playback: busy threads",
+        "priority": 10,
+        "load": {
+          "threads": 2,
+          "priority": 10,
+          "duty_pct": 100
+        }
+      }
+    ]
+  }
+}
