@@ -136,6 +136,18 @@ JSON. Every field has a default (see [`host/composer/model.py`](../host/composer
 
 Not inferred: resource-manager paths, mutexes, custom code, deadlines (default: the period). `GET /api/scan` returns the process list (system services unticked by default), `POST /api/import {pids, name}` the model and the notes.
 
+## 4b8. Requirements traceability
+
+`requirements: {timing, isolation}` per component (empty: `TIM-<NAME>`, `ISO-<NAME>`). Report section 2 states each requirement in words (timing: completes every period within the deadline; isolation: user, type, own process, the components it may connect to, the highest priority it is granted, the names it registers), the evidence (bound with the kernel-cost source, simulation, QNX measurement; generated policy and the probes for that component) and a status:
+
+| Status | Timing | Isolation |
+|---|---|---|
+| verified | bound ≤ deadline, and QNX measured no miss | every probe as the policy says on the enforcing image |
+| proven (not measured) / specified (policy not enforced) | bound ≤ deadline, no QNX run in this report | policy generated, not enforced |
+| proven, but QNX measured misses / not verified | bound ≤ deadline but misses on QNX (e.g. VM stalls) / not proven | a probe answered differently |
+
+Section 7 adds freedom from interference per component: spatial isolation, the components (and load and platform jobs) that can preempt it on shared CPUs, the servers and mutexes it can block on, and whether the bound covers it.
+
 ## 4c. Mutexes
 
 - **Model:** `mutexes: [{name, protocol: inherit|ceiling|none, ceiling}]` at the top level; per component `locks: [{mutex, hold_us}]`, taken in order every period after the work and before the sends.

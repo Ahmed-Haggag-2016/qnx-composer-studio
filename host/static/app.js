@@ -253,11 +253,13 @@ function renderForm() {
         <span class="hint">none = any CPU</span></div>
       ${field("user (uid)", "user", "number", {min: 0, hint: "0 = automatic (301, 302, …)"})}
       ${field("security type", "security_type", "text", {hint: "empty = qcs_<code name>_t"})}
+      ${field("isolation req. ID", "requirements.isolation", "text", {hint: "empty = ISO-" + esc((c.name || "").toUpperCase())})}
     </fieldset>
     <fieldset><legend>timer · periodic work</legend>
       ${field("period (µs)", "timer.period_us", "number", {min: 0, step: 100, hint: "0 = no timer"})}
       ${field("work (µs)", "timer.work_us", "number", {min: 0, step: 50})}
       ${field("deadline (µs)", "timer.deadline_us", "number", {min: 0, step: 100, hint: "0 = the period"})}
+      ${field("requirement ID", "requirements.timing", "text", {hint: "for the evidence report · empty = TIM-" + esc((c.name || "").toUpperCase())})}
       ${field("measured extra", "timer.extra_us", "number", {min: 0, step: 10, hint: "µs per period beyond the work: custom code, kernel calls (📏 Calibrate)"})}
     </fieldset>
     <fieldset><legend>server · channel (name_attach)</legend>

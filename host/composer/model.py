@@ -61,6 +61,9 @@ DEFAULT_COMPONENT = {
     # to upload ("upload"); started by start.sh with the component's priority, runmask,
     # user and security type. The model's timing describes it for the analysis.
     "program": {"path": "", "args": "", "upload": ""},
+    # Requirement IDs for traceability (evidence report, qcs check): empty = TIM-<NAME>
+    # for its deadline and ISO-<NAME> for its isolation.
+    "requirements": {"timing": "", "isolation": ""},
     "load": {"threads": 0, "priority": 10, "duty_pct": 100},
     "code": {k: "" for k in CODE_HOOKS},
 }
@@ -164,6 +167,7 @@ def normalize(model):
             x["mutex"] = str(x["mutex"])
             x["hold_us"] = _int(x["hold_us"], 0, 0)
         n["program"] = {k: str(n["program"].get(k, "") or "").strip() for k in ("path", "args", "upload")}
+        n["requirements"] = {k: str(n["requirements"].get(k, "") or "").strip()[:40] for k in ("timing", "isolation")}
         n["abilities"] = [str(a) for a in (n["abilities"] or [])]
         n["code"] = {k: str(n["code"].get(k, "") or "") for k in CODE_HOOKS}
         out["components"].append(n)

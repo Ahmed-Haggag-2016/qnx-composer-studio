@@ -77,9 +77,10 @@ def check(a):
           f"{sum(f['level'] == 'warning' for f in findings)} warnings")
     if a.junit:
         cases = []
+        reqs = {c["name"]: (c.get("requirements") or {}).get("timing") or f"TIM-{c['name'].upper()}" for c in m["components"]}
         for n, p, b, ok in rows:
             body = "" if ok else (f'<failure message={quoteattr("deadline not proven: " + (b.get("reason") or us(b["bound"]) + " > " + us(b["D"])))}/>')
-            cases.append(f'  <testcase classname="deadline" name={quoteattr(n)} time="0">{body}</testcase>')
+            cases.append(f'  <testcase classname="deadline" name={quoteattr(reqs[n] + " " + n)} time="0">{body}</testcase>')
         for f in findings:
             if f["level"] == "error":
                 cases.append(f'  <testcase classname="check.{escape(f["rule"])}" name={quoteattr(f["component"] or "system")} time="0">'

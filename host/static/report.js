@@ -32,6 +32,50 @@ const REPORT = (() => {
     const modelJson = JSON.stringify(model, null, 2);
     const modelSha = await sha256(modelJson);
 
+    // ---- requirements and evidence -------------------------------------------------
+    const ncpu = model.system.cpus || 2, allm = (1 << ncpu) - 1;
+    const maskOf = c => (c.cpus && c.cpus.length ? c.cpus.reduce((m, x) => m | (1 << x), 0) & allm : allm) || allm;
+    const granted = c => {  // same rule as codegen.granted_priority
+      let top = Math.max(c.priority, c.load.threads ? c.load.priority : 0, c.resmgr.priority || 0);
+      if (!(c.server.enabled && !c.server.priority_inheritance))
+        for (const o of comps) for (const s of o.sends) if (s.to === c.name) top = Math.max(top, o.priority);
+      return top;
+    };
+    const rid = (c, k) => (c.requirements && c.requirements[k]) || `${k === "timing" ? "TIM" : "ISO"}-${c.name.toUpperCase()}`;
+    const costs = model.system.overheads && model.system.overheads.source ? `includes measured kernel costs (${esc(model.system.overheads.source)})` : "built-in kernel cost defaults";
+    const reqRows = [];
+    for (const c of comps) {
+      const i = comps.indexOf(c), t = c.timer, b = rta[c.name], s = sim.stats[i], r = liveBy[c.name];
+      if (t.period_us && b) {
+        const pr = proven(c), meas = r && !r.external ? r : null;
+        const measOk = meas ? meas.misses === 0 && meas.resp_max_us <= b.D : null;
+        const v = pr && measOk !== false ? (meas ? "verified" : "proven (not measured)") : pr ? "proven, but QNX measured misses" : "not verified";
+        reqRows.push(`<tr><td><b>${esc(rid(c, "timing"))}</b></td><td>${esc(labelOf(c))} completes every period (${us(t.period_us)}) within ${us(b.D)} of its release.</td>
+          <td>analysis: ${isFinite(b.bound) ? `≤ ${us(b.bound)}` : "no bound: " + esc(b.reason)} (${costs})<br>simulation: worst ${us(s.respMax)}, ${s.missRate.toFixed(0)} misses/s<br>
+          ${meas ? `QNX: worst ${us(meas.resp_max_us)}, ${meas.misses} misses in ${meas.ticks} periods` : "QNX: not measured"}</td>
+          <td class="${v === "verified" ? "ok" : v.startsWith("proven (") ? "warn" : "bad"}">${v}</td></tr>`);
+      }
+      const targets = [...new Set(c.sends.map(x => x.to))];
+      const names = [c.server.enabled ? "/dev/name/local/" + c.name : "", c.resmgr.path].filter(Boolean);
+      const pr = probes.filter(p => p.component === c.name), prOk = pr.filter(p => p.ok).length;
+      const v = pr.length && prOk === pr.length ? "verified" : pr.length ? "not verified" : "specified (policy not enforced)";
+      reqRows.push(`<tr><td><b>${esc(rid(c, "isolation"))}</b></td><td>${esc(labelOf(c))} runs as user ${c.user}, type ${esc(c.security_type || "qcs_" + c.name + "_t")}, in its own process; it may connect only to ${targets.length ? targets.map(esc).join(", ") : "no other component"}, use priorities up to ${granted(c)} and register ${names.length ? names.map(esc).join(", ") : "no names"}.</td>
+        <td>generated policy (section 7)${pr.length ? `<br>enforced on QNX: ${prOk} of ${pr.length} probes as the policy says (${pr.map(p => esc(p.what) + " → " + p.result).join("; ")})` : ""}</td>
+        <td class="${v === "verified" ? "ok" : v.startsWith("specified") ? "warn" : "bad"}">${v}</td></tr>`);
+    }
+    const ffiRows = comps.map(c => {
+      const m = maskOf(c);
+      const preempt = comps.filter(o => o !== c && (o.priority >= c.priority || (o.load.threads && o.load.priority >= c.priority)) && (maskOf(o) & m)).map(o => esc(o.name) + (o.priority >= c.priority ? ` (${o.priority})` : ` load (${o.load.priority})`));
+      for (const bg of model.system.background || []) if (bg.priority >= c.priority) preempt.push(esc(bg.name) + ` (${bg.priority}, platform)`);
+      const waits = c.sends.filter(x => x.kind !== "pulse").map(x => { const sv = comps.find(o => o.name === x.to); return sv ? `${esc(sv.name)} (MsgSend, inheritance ${sv.server.priority_inheritance ? "on" : "OFF"})` : esc(x.to); });
+      for (const l of c.locks || []) { const mx = (model.mutexes || []).find(x => x.name === l.mutex); const others = comps.filter(o => o !== c && (o.locks || []).some(x => x.mutex === l.mutex)).map(o => o.name); if (mx && others.length) waits.push(`mutex ${esc(mx.name)} with ${others.map(esc).join(", ")} (${mx.protocol})`); }
+      const b = rta[c.name];
+      return `<tr><td>${esc(labelOf(c))}</td><td>own process, user ${c.user}, type ${esc(c.security_type || "qcs_" + c.name + "_t")}</td>
+        <td>${c.cpus.length ? "CPU " + c.cpus.join(", ") : "any CPU"}; can be preempted by ${preempt.length ? preempt.join(", ") : "nothing in the model"}</td>
+        <td>${waits.length ? waits.join("<br>") : "never waits for another component"}</td>
+        <td>${b && isFinite(b.bound) ? `all of it is inside the bound ${us(b.bound)} ≤ ${us(b.D)}` : b ? "not bounded: " + esc(b.reason || "") : "no deadline"}</td></tr>`;
+    }).join("");
+
     const verdict = (ok, text) => `<span class="v ${ok ? "ok" : "bad"}">${ok ? "✓" : "✗"}</span> ${text}`;
     const sum = [
       verdict(nProven === per.length, `<b>${nProven} of ${per.length}</b> deadlines proven by response-time analysis`),
@@ -106,7 +150,11 @@ const REPORT = (() => {
 <div class="summary">${sum.map(x => `<div>${x}</div>`).join("")}</div>
 ${model.system.description ? `<p>${esc(model.system.description)}</p>` : ""}
 
-<h2>2. Timing</h2>
+<h2>2. Requirements and evidence</h2>
+<p class="small">One timing and one isolation requirement per component (IDs from the model, or TIM-/ISO-&lt;name&gt;), each traced to its evidence. “Verified” means proven by the analysis and, where measured, met on QNX (timing), or every policy probe answered as specified on the enforcing image (isolation).</p>
+<table><tr><th>ID</th><th>requirement</th><th>evidence</th><th>status</th></tr>${reqRows.join("")}</table>
+
+<h2>3. Timing</h2>
 <table><tr><th>component</th><th>priority</th><th>period</th><th>work per period</th><th>deadline</th><th>simulated worst · misses</th><th>guaranteed ≤ (analysis)</th><th>measured on QNX</th><th>verdict</th></tr>${timing}</table>
 <h3>How to read it</h3>
 <ul>
@@ -116,26 +164,28 @@ ${model.system.description ? `<p>${esc(model.system.description)}</p>` : ""}
 </ul>
 ${timeline ? `<h3>Simulated timeline (first 50 ms)</h3><img src="${timeline}" alt="simulated timeline">` : ""}
 
-<h2>3. System model</h2>
+<h2>4. System model</h2>
 <table><tr><th>component</th><th>priority</th><th>CPUs</th><th>timer</th><th>channel</th><th>sends</th><th>mutexes</th><th>load / resmgr</th></tr>${modelRows}</table>
 ${mutexRows ? `<h3>Mutexes</h3><table><tr><th>mutex</th><th>protocol</th><th>locked by</th></tr>${mutexRows}</table>` : ""}
 
-<h2>4. Checks</h2>
+<h2>5. Checks</h2>
 ${findRows ? `<table><tr><th>level</th><th>where</th><th>finding</th><th>rule</th></tr>${findRows}</table>` : "<p>No findings.</p>"}
 
-<h2>5. Measured on QNX</h2>
+<h2>6. Measured on QNX</h2>
 ${live ? `<p class="small">Target: ${esc(info.target)} · image: ${esc(info.mode || "?")}${info.mode === "secure" ? " (security policy enforced)" : " (policy recorded, not enforced)"}</p>
 <table><tr><th>component</th><th>running priority</th><th>periods</th><th>worst response</th><th>misses</th><th>MsgSend max</th><th>requests · CPU p99</th><th>mutexes</th><th>kernel resources</th></tr>${measRows}</table>`
       : "<p>Not measured: the system was not running on QNX when this report was generated.</p>"}
 
-<h2>6. Isolation: security policy</h2>
+<h2>7. Freedom from interference and isolation</h2>
+<table><tr><th>component</th><th>spatial</th><th>temporal: who can delay it</th><th>blocking: what it waits for</th><th>bounded?</th></tr>${ffiRows}</table>
+<p class="small">Spatial: each component is its own QNX process (own address space), user and security type; the kernel enforces the policy below on the secure image. Temporal: fixed-priority preemptive scheduling; only the listed higher- or equal-priority work on shared CPUs, the listed servers and mutex holders can delay a component, and the guaranteed bound accounts for all of them.</p>
 <p>Each component runs as its own user and security type. The generated policy (below) grants each type only: running as non-root, the priorities it needs (including those of components that send to it), connections to the components it sends to, the names and paths it registers. On the secure image procnto enforces it; anything else is refused.</p>
 ${probes.length ? `<h3>Tested on the enforcing image: ${probesOk} of ${probes.length} as the policy says</h3>
 <table><tr><th>component (run as its type and user)</th><th>tries to</th><th>policy says</th><th>QNX answered</th></tr>${probeRows}</table>` : "<p><i>The policy has not been enforced and probed for this system in this session.</i></p>"}
 ${diffRows ? `<h3>Recorded on the develop image vs generated</h3><table><tr><th>type</th><th>used but not granted (would be denied)</th><th>granted but not used</th></tr>${diffRows}</table>` : ""}
 <h3>Generated policy (policy.pol)</h3><pre>${esc(files["policy.pol"] || "")}</pre>
 
-<h2>7. Configuration integrity</h2>
+<h2>8. Configuration integrity</h2>
 <p>SHA-256 of every file generated for this system${edited.length ? ` (<b>${edited.length} edited by hand</b>: ${edited.map(esc).join(", ")})` : ""}. Compare with <code>sha256sum work/${esc(model.system.name)}/*</code>.</p>
 <table><tr><th>file</th><th>bytes</th><th>SHA-256</th></tr>${hashes.map(h => `<tr><td>${esc(h.name)}${h.edited ? " ✎" : ""}</td><td>${h.bytes}</td><td><code>${h.sha}</code></td></tr>`).join("")}
 <tr><td>model (normalised JSON, appendix)</td><td>${modelJson.length}</td><td><code>${modelSha}</code></td></tr></table>
