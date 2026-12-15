@@ -972,7 +972,8 @@ class Handler(BaseHTTPRequestHandler):
         path, _, query = self.path.partition("?")
         static = {"/": ("index.html", "text/html"), "/app.js": ("app.js", "text/javascript"),
                   "/sim.js": ("sim.js", "text/javascript"), "/rta.js": ("rta.js", "text/javascript"), "/fix.js": ("fix.js", "text/javascript"), "/runtime.js": ("runtime.js", "text/javascript"),
-                  "/report.js": ("report.js", "text/javascript"), "/style.css": ("style.css", "text/css")}
+                  "/report.js": ("report.js", "text/javascript"), "/style.css": ("style.css", "text/css"),
+                  "/icon.svg": ("icon.svg", "image/svg+xml")}
         if path in static:
             f, t = static[path]
             return self._send(200, (STATIC / f).read_bytes(), t + "; charset=utf-8")

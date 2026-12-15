@@ -6,7 +6,7 @@ Record the browser full-screen at 1600×1000 or larger (UI scale 100–110 %), n
 0. Give the VM a quiet host: close other heavy apps and set the CPU governor to performance
    (`sudo cpupower frequency-set -g performance`, or `echo performance | sudo tee /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor`).
    With `powersave` and a busy host, QEMU can stall the guest for 1–4 ms, which QNX reports as late periods.
-1. `scripts/start.sh`, wait for "QNX is up".
+1. Start **QNX Composer Studio** from the applications menu (or `scripts/start.sh --app`); the Studio opens in its own window while QNX boots (the pill says "QNX: not running" until it is up, about 30 s).
 2. Run **6 · Vehicle ECU** once on QNX and leave it for 2 minutes (so the policy recorder has seen it), then stop it.
 3. Load **5 · Rate-monotonic priorities**. Clear the run log (reload the page).
 4. Have a terminal ready with `scripts/qcs check 05_rate_monotonic`.

@@ -38,7 +38,8 @@ You'll build small QNX systems in a browser, predict their timing with the simul
 
 ```bash
 git clone <this repo> qnx-composer-studio && cd qnx-composer-studio
-scripts/start.sh
+scripts/install_desktop.sh      # optional: adds it to your applications menu
+scripts/start.sh --app          # its own window (or scripts/start.sh for your browser)
 ```
 
 The first run builds a QNX 8.0 image with `mkqnximage` (about a minute), boots it headless in QEMU, and opens <http://127.0.0.1:8080>. You should see three columns: **Configure** on the left, **Simulator** in the middle, **Generated code** on the right, and the pill **QNX: not running** at the top.

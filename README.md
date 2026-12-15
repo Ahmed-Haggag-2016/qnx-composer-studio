@@ -89,7 +89,9 @@ You need QNX SDP 8.0 from QNX Everywhere at `~/qnx800` (set `QNX_ENV` otherwise)
 
 ```bash
 git clone <this repo> && cd qnx-composer-studio
-scripts/start.sh             # builds the QNX image the first time, boots it, opens http://127.0.0.1:8080
+scripts/install_desktop.sh   # once: adds "QNX Composer Studio" to your applications menu
+scripts/start.sh --app       # the desktop application: its own window; QNX boots in the background
+scripts/start.sh             # or the same in your browser: builds the QNX image the first time, boots it, opens http://127.0.0.1:8080
 scripts/start.sh --no-vm     # simulator and code generation only, no QNX needed
 scripts/qcs check 06_vehicle_ecu   # the same checks and bounds on the command line (CI)
 ```
@@ -120,7 +122,7 @@ Everything is cross-built with `q++ -Vgcc_ntoaarch64le_cxx` (components, `qcs_mo
 | QNX version | QNX SDP 8.0 (QNX Everywhere, non-commercial) |
 | Target | QEMU x86_64 with KVM, 2 vCPUs, image built by `mkqnximage --type=qemu --secpol=develop` |
 | Toolchain | `q++ -Vgcc_ntox86_64_cxx`, `-std=gnu++20` (the generated Makefile takes `CPU=aarch64le` for a Raspberry Pi) |
-| Host | Python 3 standard library only; the page is plain HTML/JS |
+| Host | Python 3 standard library only; the interface is plain HTML/JS, shown in its own window (`--app`, any Chromium-based browser) or in your browser |
 
 ## Where QNX is used (evidence)
 
@@ -145,7 +147,7 @@ host/static/           the page: app.js (editor, undo, views), sim.js (simulator
                        fix.js (Fix it for me), report.js (evidence report), runtime.js (Runtime view), style.css
 runtime/               target side: qcs_runtime.h (included by generated code), qcs_monitor.cpp, qcs_probe.cpp
 templates/             the eight examples
-scripts/               qcs (command line), start.sh, build_image.sh, qnx_check.py, browser_check.py
+scripts/               qcs (command line), start.sh (--app: desktop window), install_desktop.sh, build_image.sh, qnx_check.py, browser_check.py
 tests/                 python3 -m unittest discover tests (no QNX needed)
 vm/                    run_vm.sh; images are built into vm/develop and vm/secure (not committed)
 docs/                  codelab, technical reference, video script, Devpost text
