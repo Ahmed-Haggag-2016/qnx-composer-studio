@@ -183,6 +183,12 @@ Now set `brake`'s priority to 95 with **⚡ Apply live**: the log shows `priorit
 
 ---
 
+## Step 6e: Import a running system (2 min)
+
+With any system running, open **QNX (live)** and press **⇩ Import a running system…**. The Studio reads every process on the target: your components are ticked, system services (io-sock, sshd, devb-eide…) are listed too. Press **Import selected as a new model**: the Studio rebuilds a model from what the kernel reports (priorities, runmasks, timer periods, CPU per period, registered names, connections). Open **What was guessed** to see what it couldn't measure. The imported Vehicle ECU matches the original in 68 of 72 fields. Tick `io-sock` too, and you can analyse your design together with the network stack it shares the CPUs with.
+
+---
+
 ## Step 6d: The evidence report (1 min)
 
 Press **🧾 Report** in the header. It opens (and downloads) `ecu_evidence.html`: the summary at the top says how many deadlines are proven, whether QNX measured any misses and how many policy probes passed; below are the bounds with their breakdown, the measurements, the policy and the SHA-256 of every file. Print it to PDF to attach it to a review. Check one hash yourself: `sha256sum work/ecu/brake.cpp`.

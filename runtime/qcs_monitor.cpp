@@ -12,6 +12,9 @@
 //            -> "ok <gen>": writes the settings into /qcs_<name> and wakes the component
 //               with a kPulseTune pulse; its generated apply_tune() makes the QNX calls
 //               and reports back (tune_gen, tune_err in "get").
+//   scan     -> every process on the target (not just the Studio's), for "Import from QNX":
+//               threads with priority, policy, runmask and CPU share (sampled over 1 s),
+//               channels, timers, connections, and which process owns each /dev/name/local name.
 //   stopall  -> ends every component it knows about. The Studio uses this instead
 //               of SSH, because a model's CPU load can starve sshd (priority 10).
 //
@@ -442,6 +445,133 @@ void system_json(std::string &s, uint64_t wall) {
             static_cast<double>(wall) / 1e9, static_cast<unsigned long long>(SYSPAGE_ENTRY(qtime)->cycles_per_sec));
 }
 
+// ---- scan: the whole system, for "Import from QNX" ----------------------------------
+uint32_t runmask_of(int fd, int tid) {
+    procfs_threadctl tc{};
+    tc.tid = static_cast<uint32_t>(tid);
+    tc.cmd = _NTO_TCTL_RUNMASK_GET_AND_SET;
+    uint32_t zero = 0;  // 0: don't change it, just report it
+    std::memcpy(tc.data, &zero, sizeof zero);
+    if (devctl(fd, DCMD_PROC_THREADCTL, &tc, sizeof tc, nullptr) != EOK) return 0;
+    uint32_t m = 0;
+    std::memcpy(&m, tc.data, sizeof m);
+    return m;
+}
+
+std::string scan() {
+    std::vector<pid_t> pids;
+    if (DIR *d = opendir("/proc")) {
+        while (dirent *e = readdir(d))
+            if (e->d_name[0] >= '1' && e->d_name[0] <= '9') pids.push_back(std::atoi(e->d_name));
+        closedir(d);
+    }
+    // CPU time per thread over 1 s. A thread blocked in MsgReceive shows the priority of
+    // the last message it got, so priorities are sampled 5 times and the lowest is kept.
+    std::map<uint64_t, uint64_t> t0;
+    std::map<uint64_t, int> lo;
+    const uint64_t w0 = now_ns();
+    for (int k = 0; k < 6; ++k) {
+        if (k) usleep(200000);
+        for (pid_t pid : pids)
+            each_thread(pid, [&](const procfs_status &t) {
+                const uint64_t key = (static_cast<uint64_t>(pid) << 32) | t.tid;
+                if (!k) t0[key] = t.sutime;
+                auto it = lo.find(key);
+                if (it == lo.end() || t.real_priority < it->second) lo[key] = t.real_priority;
+            });
+    }
+    const double wall = static_cast<double>(now_ns() - w0);
+    std::string s = "{\"window_s\":";
+    appendf(s, "%.3f,\"cpus\":%u,\"self\":%d,\"procs\":[", wall / 1e9, _syspage_ptr->num_cpu, getpid());
+    bool pf = true;
+    for (pid_t pid : pids) {
+        char path[32];
+        std::snprintf(path, sizeof path, "/proc/%d/as", pid);
+        int fd = open(path, O_RDWR);
+        if (fd < 0) fd = open(path, O_RDONLY);
+        if (fd < 0) continue;
+        procfs_info info{};
+        devctl(fd, DCMD_PROC_INFO, &info, sizeof info, nullptr);
+        s += pf ? "{" : ",{";
+        pf = false;
+        const std::string nm = proc_name(pid);
+        appendf(s, "\"pid\":%d,\"uid\":%d,\"mem\":%llu,\"name\":", pid, info.uid,
+                static_cast<unsigned long long>(info.private_mem));
+        esc(s, nm.c_str(), nm.size());
+        s += ",\"threads\":[";
+        bool tf = true;
+        procfs_status st{};
+        for (int tid = 1;; tid = st.tid + 1) {
+            std::memset(&st, 0, sizeof st);
+            st.tid = tid;
+            if (devctl(fd, DCMD_PROC_TIDSTATUS, &st, sizeof st, nullptr) != EOK) break;
+            const uint64_t key = (static_cast<uint64_t>(pid) << 32) | st.tid;
+            auto it = t0.find(key);
+            const double cpu = it != t0.end() ? static_cast<double>(st.sutime - it->second) / wall : 0.0;
+            auto l = lo.find(key);
+            appendf(s, "%s{\"tid\":%d,\"prio\":%d,\"real_prio\":%d,\"low_prio\":%d,\"policy\":%d,\"state\":\"%s\","
+                       "\"cpu\":%.4f,\"runmask\":%u}",
+                    tf ? "" : ",", st.tid, st.priority, st.real_priority, l != lo.end() ? l->second : st.real_priority,
+                    st.policy, state_name(st.state), cpu, runmask_of(fd, st.tid));
+            tf = false;
+        }
+        s += "],\"channels\":[";
+        {
+            procfs_channel ch[16]{};
+            int n = 0;
+            if (devctl(fd, DCMD_PROC_CHANNELS, ch, sizeof ch, &n) == EOK)
+                for (int i = 0; i < n && i < 16; ++i)
+                    appendf(s, "%s{\"chid\":%u,\"flags\":%u}", i ? "," : "", ch[i].chid, ch[i].flags);
+        }
+        s += "],\"timers\":[";
+        {
+            procfs_timer tm[16]{};
+            int n = 0;
+            if (devctl(fd, DCMD_PROC_TIMERS, tm, sizeof tm, &n) == EOK)
+                for (int i = 0; i < n && i < 16; ++i)
+                    appendf(s, "%s{\"interval_us\":%.1f,\"prio\":%d,\"notify\":%d}", i ? "," : "",
+                            static_cast<double>(tm[i].info.itime.interval_nsec) / 1e3, tm[i].info.event.sigev_priority,
+                            tm[i].info.notify);
+        }
+        close(fd);
+        s += "],\"conns\":[";
+        bool cf = true;
+        for (int base : {0, static_cast<int>(_NTO_SIDE_CHANNEL)}) {
+            for (int coid = base, k = 0; k < 64; ++k) {
+                _server_info si{};
+                int c = ConnectServerInfo(pid, coid, &si);
+                if (c == -1 || (base == 0 && c >= static_cast<int>(_NTO_SIDE_CHANNEL))) break;
+                appendf(s, "%s{\"pid\":%d,\"chid\":%d,\"side\":%s}", cf ? "" : ",", si.pid, si.chid,
+                        c >= static_cast<int>(_NTO_SIDE_CHANNEL) ? "true" : "false");
+                cf = false;
+                coid = c + 1;
+            }
+        }
+        s += "]}";
+    }
+    // Who owns each registered name.
+    s += "],\"names\":{";
+    bool nf = true;
+    if (DIR *d = opendir("/dev/name/local")) {
+        while (dirent *e = readdir(d)) {
+            if (e->d_name[0] == '.') continue;
+            int coid = name_open(e->d_name, 0);
+            if (coid == -1) continue;
+            _server_info si{};
+            if (ConnectServerInfo(0, coid, &si) == coid) {
+                if (!nf) s += ',';
+                nf = false;
+                esc(s, e->d_name, std::strlen(e->d_name));
+                appendf(s, ":{\"pid\":%d,\"chid\":%d}", si.pid, si.chid);
+            }
+            name_close(coid);
+        }
+        closedir(d);
+    }
+    s += "}}\n";
+    return s;
+}
+
 std::string stopall() {
     rescan();
     int n = 0;
@@ -501,6 +631,7 @@ bool serve(int c, std::string &buf) {
         if (!line.empty() && line.back() == '\r') line.pop_back();
         std::string out = line == "get"                   ? snapshot()
                           : line == "stopall"             ? stopall()
+                          : line == "scan"                ? scan()
                           : line.compare(0, 5, "tune ") == 0 ? tune(line)
                                                             : "error unknown command\n";
         if (send(c, out.data(), out.size(), 0) < 0) return false;

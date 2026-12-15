@@ -178,3 +178,7 @@ button#fixbtn { border-color: #a371f7; color: #d2a8ff; }
 .fixpanel td.ok { color: var(--ok); } .fixpanel td.bad { color: var(--bad); }
 .proofbar .drift { color: var(--warn); font-size: 12px; }
 button#calbtn { border-color: #58a6ff; color: #79c0ff; }
+#scanbox { border: 1px solid var(--line); border-radius: 8px; padding: 6px 8px; margin-bottom: 8px; }
+#scanbox table td, #scanbox table th { font-size: 12px; }
+#scanbox tr.sys td { color: var(--dim); }
+.lesson details { margin-top: 4px; font-size: 12px; } .lesson details ul { margin: 4px 0 0 18px; padding: 0; } .lesson summary { cursor: pointer; color: var(--accent); }

@@ -21,6 +21,9 @@ Endpoints
                               policy (system part recorded on the develop image), boot it,
                               run the system there and probe what the policy denies
   POST /api/vm      {mode}    switch the VM to the develop or secure image
+  GET  /api/scan              every process on the QNX target (for Import from QNX)
+  POST /api/import  {pids, name}  a model from the selected processes, with notes on
+                              what was measured and what was guessed
   GET  /api/report-info       what the evidence report needs from the host: git commit,
                               compiler, QNX target, image mode, policy probes
   GET  /api/job               progress of the last run
@@ -45,7 +48,7 @@ from pathlib import Path
 HOST = Path(__file__).resolve().parent
 ROOT = HOST.parent
 sys.path.insert(0, str(HOST))
-from composer import codegen, model as M, secpol, validate as V  # noqa: E402
+from composer import codegen, importer, model as M, secpol, validate as V  # noqa: E402
 
 STATIC = HOST / "static"
 TEMPLATES = ROOT / "templates"
@@ -649,10 +652,10 @@ class Live:
     def __init__(self):
         self.lock, self.sock, self.file = threading.Lock(), None, None
 
-    def call(self, cmd):
+    def call(self, cmd, timeout=3):
         with self.lock:
             try:
-                s = socket.create_connection(("127.0.0.1", 8090), timeout=3)
+                s = socket.create_connection(("127.0.0.1", 8090), timeout=timeout)
                 s.sendall(cmd.encode() + b"\n")
                 r = s.makefile("r").readline().strip()
                 s.close()
@@ -715,6 +718,30 @@ class Threads(threading.Thread):
 
 
 THREADS = Threads()
+
+
+SCAN = {"data": None}
+
+
+def scan():
+    r = LIVE.call("scan", timeout=10)
+    try:
+        d = json.loads(r)
+    except ValueError:
+        return {"error": "qcs_monitor not reachable: run any system on QNX once, so the monitor is installed"}
+    SCAN["data"] = d
+    return {"candidates": importer.candidates(d), "cpus": d.get("cpus"), "window_s": d.get("window_s")}
+
+
+def import_model(body):
+    d = SCAN["data"]
+    if not d:
+        return {"error": "scan first"}
+    pids = [int(x) for x in body.get("pids", []) if str(x).isdigit()]
+    if not pids:
+        return {"error": "select at least one process"}
+    model, notes = importer.to_model(d, pids, LIVE.get(), body.get("name") or "imported")
+    return {"model": model, "notes": notes}
 
 
 def report_info():
@@ -792,6 +819,8 @@ class Handler(BaseHTTPRequestHandler):
             if re.fullmatch(r"[a-z0-9_-]+", name) and f.exists():
                 return self._send(200, json.loads(f.read_text()))
             return self._send(404, {"error": "no such template"})
+        if path == "/api/scan":
+            return self._send(200, scan())
         if path == "/api/report-info":
             return self._send(200, report_info())
         if path == "/api/job":
@@ -815,6 +844,8 @@ class Handler(BaseHTTPRequestHandler):
             if not NAME_RE.match(name):
                 return self._send(200, {"ok": False, "error": "invalid component name"})
             return self._send(200, compile_component(b.get("model") or {}, name))
+        if self.path == "/api/import":
+            return self._send(200, import_model(self._body()))
         if self.path == "/api/enforce":
             ok = JOB.start(self._body().get("model") or {}, "enforce")
             return self._send(200, {"reply": "started" if ok else "busy"})

@@ -651,7 +651,7 @@ function renderSim(ms) {
   $("simstat").innerHTML = `simulated <b>200 ms</b> in <b>${simMs ? simMs.toFixed(0) : "–"} ms</b> · showing ${(t0 / 1000).toFixed(1)}–${(t1 / 1000).toFixed(1)} ms · deadline misses: <b style="color:${misses ? "var(--bad)" : "var(--ok)"}">${misses}</b>`;
   if (ms != null) renderSimTable();
   const l = lesson;
-  $("lesson").innerHTML = l ? `<div class="lesson"><b>${esc(l.title)}</b><br>${esc(l.lesson)}</div>` : "";
+  $("lesson").innerHTML = l ? `<div class="lesson"><b>${esc(l.title)}</b><br>${esc(l.lesson)}${l.details && l.details.length ? `<details><summary>What was guessed (${l.details.length} components): check these</summary><ul>${l.details.map(d => `<li><b>${esc(d.component)}</b>: ${d.notes.map(esc).join("; ")}</li>`).join("")}</ul></details>` : ""}</div>` : "";
 }
 
 // Mouse wheel zooms around the pointer; drag pans; double-click resets.
@@ -713,6 +713,38 @@ function renderSimTable() {
   $("simtable").innerHTML = h;
   renderProof(rta);
 }
+
+// ---- import from QNX: a running system becomes a model ------------------------------
+$("scanbtn").onclick = async () => {
+  const box = $("scanbox");
+  box.hidden = false;
+  box.innerHTML = "reading every process on the QNX target (1 s of CPU sampling)…";
+  const d = await (await fetch("/api/scan")).json();
+  if (d.error) { box.innerHTML = `<span class="bad">${esc(d.error)}</span>`; return; }
+  const rows = d.candidates.sort((a, b) => (b.default - a.default) || b.cpu_pct - a.cpu_pct);
+  box.innerHTML = `<div class="hint" style="margin-bottom:4px">${rows.length} processes, ${d.cpus} CPUs. Application processes are ticked; tick system services too if you want them in the model.</div>
+    <table class="t"><tr><th></th><th>process</th><th>pid</th><th>uid</th><th>threads</th><th>priority</th><th>CPU</th><th>timers</th><th>registered name</th></tr>
+    ${rows.map(c => `<tr class="${c.default ? "" : "sys"}"><td><input type="checkbox" data-pid="${c.pid}"${c.default ? " checked" : ""}></td><td style="text-align:left">${esc(c.name)}</td><td>${c.pid}</td><td>${c.uid}</td><td>${c.threads}</td><td>${c.prio}</td><td>${c.cpu_pct}%</td><td>${c.timers || ""}</td><td>${esc(c.registered)}</td></tr>`).join("")}</table>
+    <div class="secbar" style="margin-top:6px"><label>model name <input type="text" id="impname" value="imported" style="width:120px"></label>
+      <button class="small primary" id="impbtn">Import selected as a new model</button><button class="small" id="impclose">Close</button></div>`;
+  $("impclose").onclick = () => { box.hidden = true; };
+  $("impbtn").onclick = async () => {
+    const pids = [...box.querySelectorAll("[data-pid]:checked")].map(x => +x.dataset.pid);
+    const r = await (await fetch("/api/import", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({pids, name: $("impname").value})})).json();
+    if (r.error) { alert(r.error); return; }
+    if (draft && draft.dirty && !confirm("This discards your unsaved changes to the open component. Continue?")) return;
+    model = r.model;
+    lesson = {title: `Imported from QNX: ${r.model.components.length} processes`,
+              lesson: "Measured on the target: priorities, policies, runmasks, timer periods, CPU per period or its estimate, registered names and who connects to whom. Deadlines default to the period. The simulator, checks and analysis now work on it, and Run on QNX rebuilds it from generated code.",
+              details: r.notes};
+    selected = 0;
+    draft = null;
+    box.hidden = true;
+    commit(`import from QNX: ${r.model.components.map(c => c.name).join(", ")}`);
+    renderForm();
+    showTab("mtabs", "sim");
+  };
+};
 
 // ---- evidence report ----------------------------------------------------------------
 async function makeReport() {

@@ -103,6 +103,23 @@ JSON. Every field has a default (see [`host/composer/model.py`](../host/composer
 
 `host/static/report.js` `REPORT.build()` writes the report in the browser, from the checked model, the findings, the generated files (as built, hand edits included), the simulation, `RTA.analyse()`, the live snapshot (only if this system runs) and `GET /api/report-info` (git commit, `q++ -V`, `uname` of host and target, image mode, policy probes and comparison, which system the secure image enforces). Hashes use `crypto.subtle` SHA-256 over the same text the build writes to `work/<system>/`, so `sha256sum work/<system>/*` must match. Probe results only appear when the secure image enforces this system's policy. The Studio keeps what runs in `work/.running.json`, so a restarted Studio still knows the running system and its probes.
 
+## 4b5. Import from QNX
+
+`scan` in `qcs_monitor` (about 1.2 s; it was checked not to cause misses) and `host/composer/importer.py`:
+
+| Model field | From |
+|---|---|
+| name | the `/dev/name/local` name it owns (`name_open` + `ConnectServerInfo` in the monitor), else the program name |
+| priority, policy | first thread: lowest `real_priority` in 5 samples 200 ms apart (a thread in `MsgReceive` shows the priority of the last message); a Studio component's own setting when it is one |
+| cpus | that thread's runmask (`DCMD_PROC_THREADCTL`, `_NTO_TCTL_RUNMASK_GET_AND_SET` with 0 = read only) |
+| user | uid |
+| timer | the first timer that delivers pulses: interval = period; work = measured CPU per period (p99) for Studio components, else CPU share × period |
+| server | owns a name; inheritance unless the channel has `_NTO_CHF_FIXED_PRIORITY`; work per request measured for Studio components, else 50 µs (flagged) |
+| sends | connections to another selected process's named channel; kind and rate from the Studio runtime's per-peer counters when known, else MsgSend every period (flagged) |
+| load | other threads above 5 % CPU (duty from the Studio runtime when known, else the CPU they got) |
+
+Not inferred: resource-manager paths, mutexes, custom code, deadlines (default: the period). `GET /api/scan` returns the process list (system services unticked by default), `POST /api/import {pids, name}` the model and the notes.
+
 ## 4c. Mutexes
 
 - **Model:** `mutexes: [{name, protocol: inherit|ceiling|none, ceiling}]` at the top level; per component `locks: [{mutex, hold_us}]`, taken in order every period after the work and before the sends.

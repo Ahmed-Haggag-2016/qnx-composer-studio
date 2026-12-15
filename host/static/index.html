@@ -80,6 +80,10 @@
       <textarea id="code" spellcheck="false"></textarea>
     </div>
     <div class="pane" id="p-qnx" hidden>
+      <h2>Import from QNX</h2>
+      <div class="secbar"><button class="small" id="scanbtn" title="Read every process on the QNX target (threads, priorities, runmasks, CPU use over 1 s, channels, timers, connections, registered names) and turn the ones you pick into a model">⇩ Import a running system…</button>
+        <span class="hint" id="scanhint">works on any process, not only the Studio's</span></div>
+      <div id="scanbox" hidden></div>
       <h2>Security policy</h2>
       <div class="secbar">
         <span id="secmode" class="pill">image: ?</span>
