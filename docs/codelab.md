@@ -1,6 +1,6 @@
 # Codelab: Learn QNX scheduling, message passing and security with Composer Studio
 
-**Time:** about 65 minutes (the first 45 cover the basics). **Level:** basic C or C++; no QNX experience needed.
+**Time:** about 75 minutes (the first 45 cover the basics; the rest can be done in any order). **Level:** basic C or C++; no QNX experience needed.
 **You'll need:** a Linux PC with KVM, QNX SDP 8.0 (QNX Everywhere) at `~/qnx800`, QEMU, Python 3, a browser.
 
 You'll build small QNX systems in a browser, predict their timing with the simulator, read the C++ the Studio generates, and run it on QNX 8.0 to check. Each step changes one thing.
