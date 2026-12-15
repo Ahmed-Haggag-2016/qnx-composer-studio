@@ -6,3 +6,6 @@ vm/*/local/
 vm/*/*.log
 vm/*/qemu.pid
 __pycache__/
+vm/policy/
+vm/*/policy_system
+vm/build.log
