@@ -3,7 +3,7 @@
 **Time:** about 75 minutes (the first 45 cover the basics; the rest can be done in any order). **Level:** basic C or C++; no QNX experience needed.
 **You'll need:** a Linux PC with KVM, QNX SDP 8.0 (QNX Everywhere) at `~/qnx800`, QEMU, Python 3, a browser.
 
-You'll build small QNX systems in a browser, predict their timing with the simulator, read the C++ the Studio generates, and run it on QNX 8.0 to check. Each step changes one thing.
+You'll build small QNX systems in a browser, predict their timing with the simulator, read the C or C++ the Studio generates, and run it on QNX 8.0 to check. Each step changes one thing.
 
 | Step | Topic | Minutes |
 |---|---|---|
@@ -24,22 +24,13 @@ You'll build small QNX systems in a browser, predict their timing with the simul
 | 6g | Your own program, and a worker pool | 4 |
 | 7 | Take the files to a real project (and to CI) | 2 |
 
----|---|---|
-| 0 | Start the Studio and QNX | 8 |
-| 1 | A periodic task: timers and pulses | 6 |
-| 2 | Priorities: rate-monotonic order | 6 |
-| 3 | Message passing and priority inheritance | 9 |
-| 4 | CPU partitioning with runmasks | 5 |
-| 5 | Let the checker find a deadlock | 3 |
-| 6 | Write code by hand, and undo | 6 |
-| 7 | Take the files to a real project | 2 |
 
 ---
 
 ## Step 0: Start the Studio and QNX (8 min)
 
 ```bash
-git clone <this repo> qnx-composer-studio && cd qnx-composer-studio
+git clone https://github.com/Ahmed-Haggag-2016/qnx-composer-studio.git && cd qnx-composer-studio
 scripts/install_desktop.sh      # optional: adds it to your applications menu
 scripts/start.sh --app          # its own window (or scripts/start.sh for your browser)
 ```

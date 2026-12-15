@@ -144,7 +144,7 @@ Since the generated stand-in work burns CPU time (not wall time), a preempted pe
 Only Python 3 and a browser:
 
 ```bash
-git clone <this repo> && cd qnx-composer-studio
+git clone https://github.com/Ahmed-Haggag-2016/qnx-composer-studio.git && cd qnx-composer-studio
 scripts/start.sh --no-vm            # http://127.0.0.1:8080: examples, simulator, analysis, Fix it for me, generated code
 scripts/qcs check 05_rate_monotonic # the same analysis on the command line: FAIL, exit 1
 ```
@@ -156,7 +156,7 @@ Everything that runs on QNX (build, deploy, measure, live tuning, enforce, impor
 You need QNX SDP 8.0 from QNX Everywhere at `~/qnx800` (set `QNX_ENV` otherwise), `qemu-system-x86_64`, Python 3 and a browser.
 
 ```bash
-git clone <this repo> && cd qnx-composer-studio
+git clone https://github.com/Ahmed-Haggag-2016/qnx-composer-studio.git && cd qnx-composer-studio
 scripts/install_desktop.sh   # once: adds "QNX Composer Studio" to your applications menu
 scripts/start.sh --app       # the desktop application: its own window; QNX boots in the background
 scripts/start.sh             # or the same in your browser: builds the QNX image the first time, boots it, opens http://127.0.0.1:8080
@@ -189,7 +189,7 @@ Everything is cross-built with `q++ -Vgcc_ntoaarch64le_cxx` (components, `qcs_mo
 |---|---|
 | QNX version | QNX SDP 8.0 (QNX Everywhere, non-commercial) |
 | Target | QEMU x86_64 with KVM, 2 vCPUs, image built by `mkqnximage --type=qemu --secpol=develop` |
-| Toolchain | `q++ -Vgcc_ntox86_64_cxx`, `-std=gnu++20` (the generated Makefile takes `CPU=aarch64le` for a Raspberry Pi) |
+| Toolchain | `qcc -Vgcc_ntox86_64` (C) and `q++ -Vgcc_ntox86_64_cxx`, `-std=gnu++20` (C++), GCC 12.2 (the generated Makefile takes `CPU=aarch64le` for a Raspberry Pi) |
 | Host | Python 3 standard library only; the interface is plain HTML/JS, shown in its own window (`--app`, any Chromium-based browser) or in your browser |
 
 ## Where QNX is used (evidence)
