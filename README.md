@@ -122,11 +122,13 @@ templates/             the eight examples
 scripts/               qcs (command line), start.sh, build_image.sh, qnx_check.py, browser_check.py
 tests/                 python3 -m unittest discover tests (no QNX needed)
 vm/                    run_vm.sh; images are built into vm/develop and vm/secure (not committed)
-docs/                  codelab, technical reference, video script
+docs/                  codelab, technical reference, video script, Devpost text
 work/                  generated files per system (not committed)
 ```
 
 ## Limitations
+
+- Measurements come from QNX in QEMU/KVM: when the host is busy (or its CPU governor is `powersave`), the VM can stall for 1–4 ms and QNX reports late periods that have nothing to do with the model. Close other heavy apps for clean numbers; on real hardware this goes away.
 
 - The simulator is a model: it ignores kernel overhead, caches, interrupts and the exact QNX round-robin bookkeeping, and doesn't simulate resource-manager traffic or custom code. QNX is the reference; the Studio always shows both.
 - The generated security-policy rules are shown and saved, but the Studio runs systems on the **develop** image, which records rather than enforces. Enforcing means merging `policy.pol` into your system policy and building a secure image (see the technical reference).

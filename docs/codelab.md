@@ -1,12 +1,28 @@
-# Codelab: Learn QNX scheduling and message passing with Composer Studio
+# Codelab: Learn QNX scheduling, message passing and security with Composer Studio
 
-**Time:** about 45 minutes. **Level:** basic C or C++; no QNX experience needed.
+**Time:** about 65 minutes (the first 45 cover the basics). **Level:** basic C or C++; no QNX experience needed.
 **You'll need:** a Linux PC with KVM, QNX SDP 8.0 (QNX Everywhere) at `~/qnx800`, QEMU, Python 3, a browser.
 
 You'll build small QNX systems in a browser, predict their timing with the simulator, read the C++ the Studio generates, and run it on QNX 8.0 to check. Each step changes one thing.
 
 | Step | Topic | Minutes |
 |---|---|---|
+| 0 | Start the Studio and QNX | 8 |
+| 1 | A periodic task: timers and pulses | 6 |
+| 2 | Priorities: rate-monotonic order | 6 |
+| 3 | Message passing and priority inheritance | 9 |
+| 4 | CPU partitioning with runmasks, and 🪄 Fix it for me | 5 |
+| 5 | Let the checker find a deadlock | 3 |
+| 5b | Mutexes: PRIO_INHERIT, PRIO_PROTECT, PRIO_NONE | 5 |
+| 6 | Write code by hand, and undo | 6 |
+| 6a | Calibrate the model from QNX | 3 |
+| 6b | Tune the running system live | 4 |
+| 6c | Enforce the security policy | 3 |
+| 6d | Import a running system | 2 |
+| 6e | The evidence report | 1 |
+| 7 | Take the files to a real project (and to CI) | 2 |
+
+---|---|---|
 | 0 | Start the Studio and QNX | 8 |
 | 1 | A periodic task: timers and pulses | 6 |
 | 2 | Priorities: rate-monotonic order | 6 |
@@ -183,13 +199,13 @@ Now set `brake`'s priority to 95 with **⚡ Apply live**: the log shows `priorit
 
 ---
 
-## Step 6e: Import a running system (2 min)
+## Step 6d: Import a running system (2 min)
 
 With any system running, open **QNX (live)** and press **⇩ Import a running system…**. The Studio reads every process on the target: your components are ticked, system services (io-sock, sshd, devb-eide…) are listed too. Press **Import selected as a new model**: the Studio rebuilds a model from what the kernel reports (priorities, runmasks, timer periods, CPU per period, registered names, connections). Open **What was guessed** to see what it couldn't measure. The imported Vehicle ECU matches the original in 68 of 72 fields. Tick `io-sock` too, and you can analyse your design together with the network stack it shares the CPUs with.
 
 ---
 
-## Step 6d: The evidence report (1 min)
+## Step 6e: The evidence report (1 min)
 
 Press **🧾 Report** in the header. It opens (and downloads) `ecu_evidence.html`: the summary at the top says how many deadlines are proven, whether QNX measured any misses and how many policy probes passed; below are the bounds with their breakdown, the measurements, the policy and the SHA-256 of every file. Print it to PDF to attach it to a review. Check one hash yourself: `sha256sum work/ecu/brake.cpp`.
 
@@ -205,6 +221,9 @@ After a run, `work/<system>/` holds everything:
 | `start.sh`, `stop.sh` | Start each component as its own user and security type |
 | `buildfile.build` | Lines for your mkifs buildfile |
 | `policy.pol` | Security-policy rules to merge into your system policy |
+| `secure.pol` | After 🔒 Enforce: the complete policy (your image's system rules + these), as built into the secure image |
 | `model.json` | The model. Open it again with **Open…** |
 
-You've now used QNX timers and pulses, fixed priorities, rate-monotonic order, `MsgSend` and priority inheritance, runmasks, deadlock detection, and hand-written code on top of generated code, and checked each one on the real kernel.
+To keep it right as the project changes, check the model in CI: `scripts/qcs check model.json --junit qcs.xml` fails when a deadline is no longer proven (see `.github/workflows/qcs.yml`).
+
+You've now used QNX timers and pulses, fixed priorities, rate-monotonic order, `MsgSend` and priority inheritance, runmasks, mutex protocols, deadlock detection, live tuning, the security policy, and hand-written code on top of generated code, and checked each one on the real kernel.

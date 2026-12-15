@@ -1,15 +1,27 @@
-# Demo video script (target 2:50, hard limit 3:00)
+# Demo video script (target 2:55, hard limit 3:00)
 
-Record the browser full-screen at 1600×1000 or larger. Use no music unless it's royalty-free.
-Before recording: `scripts/start.sh`, wait for "QNX is up", and load **6 · Vehicle ECU**.
+Record the browser full-screen at 1600×1000 or larger (UI scale 100–110 %), no music unless it's royalty-free.
 
-| Time | Screen | Narration |
+**Before recording**
+0. Give the VM a quiet host: close other heavy apps and set the CPU governor to performance
+   (`sudo cpupower frequency-set -g performance`, or `echo performance | sudo tee /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor`).
+   With `powersave` and a busy host, QEMU can stall the guest for 1–4 ms, which QNX reports as late periods.
+1. `scripts/start.sh`, wait for "QNX is up".
+2. Run **6 · Vehicle ECU** once on QNX and leave it for 2 minutes (so the policy recorder has seen it), then stop it.
+3. Load **5 · Rate-monotonic priorities**. Clear the run log (reload the page).
+4. Have a terminal ready with `scripts/qcs check 05_rate_monotonic`.
+
+| Time | Screen | Narration (about 150 words per minute) |
 |---|---|---|
-| 0:00–0:15 | Studio with the Vehicle ECU loaded | "QNX's power is in its configuration: priorities, CPU masks, channels, priority inheritance, pulses. Getting them right usually means build, flash, measure, repeat. QNX Composer Studio shows you the effect before you build." |
-| 0:15–0:40 | Change brake's priority from 90 to 25, then undo | "Every change is simulated instantly. Drop the brake loop below the ADAS planner and it starts missing deadlines: you can see it waiting in amber. The checker explains why. Undo, and it's back." |
-| 0:40–1:05 | Generated code: scroll brake.cpp to main(); open policy.pol and start.sh | "Behind every setting is real QNX code: pthread_setschedparam, the runmask, name_attach, a timer that delivers a pulse, MsgSend. Plus start scripts with a security type and user per process, policy rules and a buildfile fragment." |
-| 1:05–1:30 | Press Run on QNX; QNX tab log; back to the table with blue columns | "One click generates, builds with q++, deploys to QNX 8.0 and runs it. Blue is measured on QNX: half a millisecond for the brake, right next to the prediction." |
-| 1:30–2:10 | Load 3 · Priority inversion; simulator red; driver.cpp flag; Run on QNX; pidin table; tick inheritance; Run again | "Here's a classic bug. The controller waits for a driver whose channel has priority inheritance turned off. The simulator shows it blocked, the generated code shows the one flag responsible, and QNX confirms it: controller stuck in SEND, driver starved at priority 5. Turn inheritance on: fixed, on the real kernel." |
-| 2:10–2:30 | Runtime (live) tab: hardware → threads → message graph | "And this is the running system, live from the QNX kernel: CPU load, every thread's priority and state, and every message flow, from the hardware up to your components." |
-| 2:30–2:40 | Edit control.cpp by hand ("✎ edited by hand") | "Any generated file can be edited by hand, and the build uses your version." |
-| 2:40–2:50 | README comparison table | "Seven examples teach QNX one concept at a time, and the generated files drop straight into a real project. QNX Composer Studio: configure, see, and run QNX." |
+| 0:00–0:15 | Studio, rate-monotonic example: red "no bound", red misses | "QNX gives you the tools for hard real time: priorities, CPU masks, message passing, priority inheritance, mutex protocols, a security policy. Getting them right usually means build, flash, measure, repeat. QNX Composer Studio shows you the effect before you build, and proves it." |
+| 0:15–0:40 | Point at the timeline, the misses column, then "guaranteed ≤: no bound" | "This is three periodic tasks on one CPU. The simulator replays 200 milliseconds in ten: the fast task misses 200 deadlines a second. And the analysis column doesn't just simulate: it computes a bound that holds for every possible timing. Here: no bound." |
+| 0:40–0:58 | Press **🪄 Fix it for me** → Preview → Apply | "Fix it for me searches priorities with Audsley's optimal assignment, CPU placement and inheritance settings until every deadline is proven. Swap two priorities: three of three proven. One undo step." |
+| 0:58–1:15 | Load **6 · Vehicle ECU**; Generated code: brake.cpp main(), then policy.pol | "Every setting becomes readable QNX code: pthread_setschedparam, the runmask, name_attach, a timer pulse, MsgSend. Plus start scripts with a user and security type per process, and the security policy." |
+| 1:15–1:35 | **▶ Run on QNX**; blue columns; Runtime (live) tab, zoom the resources layer | "One click builds with q++, deploys to QNX 8.0 and runs it. Blue is measured on QNX, next to the prediction. The runtime view reads the kernel directly: CPU load, every thread, every channel with its queues, timers, connections." |
+| 1:35–1:55 | Tick **auto**; set brake's priority to 8 and CPU 1, Save; misses appear live; set it back | "Change it live, without a rebuild: move the brake loop under the infotainment load and QNX starts missing deadlines, about 80 a second. Put it back: zero." |
+| 1:55–2:20 | QNX tab: **🔒 Enforce policy on QNX**; the probe table fills: 28 of 28 | "Now enforce the security policy. The Studio takes the system's recorded policy, replaces everything about our components with the generated rules, builds a secure image, boots it, runs the system, and then attacks it: each component tries to connect where it shouldn't, raise its priority, register a foreign name. 28 of 28 answers exactly as the policy says." |
+| 2:20–2:35 | **⇩ Import a running system…** → import; then **🧾 Report**, scroll the summary | "It works on existing systems too: import any running QNX processes into a model. And one click writes an evidence report: bounds, measurements, the enforced policy, and a hash of every file." |
+| 2:35–2:48 | Terminal: `scripts/qcs check 05_rate_monotonic` → FAIL, exit 1 | "The same analysis runs in CI: a pull request that breaks a deadline fails the build." |
+| 2:48–2:55 | Studio overview | "QNX Composer Studio: design, prove, run and secure QNX systems, from your PC." |
+
+**Fallback if something is slow:** the enforce step takes about 25 s; cut while it boots. If live misses don't appear at once, wait two seconds: the table refreshes every 0.5 s.
