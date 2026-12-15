@@ -99,6 +99,10 @@ JSON. Every field has a default (see [`host/composer/model.py`](../host/composer
 
 `qcs::busy_us()` now uses CPU time, so a preempted period still does all its work, as the simulator and the analysis assume. CPU-load threads use `qcs::busy_wall_us()` (busy a wall-time share of each 10 ms, as simulated).
 
+## 4b4. Evidence report
+
+`host/static/report.js` `REPORT.build()` writes the report in the browser, from the checked model, the findings, the generated files (as built, hand edits included), the simulation, `RTA.analyse()`, the live snapshot (only if this system runs) and `GET /api/report-info` (git commit, `q++ -V`, `uname` of host and target, image mode, policy probes and comparison, which system the secure image enforces). Hashes use `crypto.subtle` SHA-256 over the same text the build writes to `work/<system>/`, so `sha256sum work/<system>/*` must match. Probe results only appear when the secure image enforces this system's policy. The Studio keeps what runs in `work/.running.json`, so a restarted Studio still knows the running system and its probes.
+
 ## 4c. Mutexes
 
 - **Model:** `mutexes: [{name, protocol: inherit|ceiling|none, ceiling}]` at the top level; per component `locks: [{mutex, hold_us}]`, taken in order every period after the work and before the sends.

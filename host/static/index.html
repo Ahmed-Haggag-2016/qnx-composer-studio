@@ -16,9 +16,10 @@
   <button id="export" title="Save the model as a file">Save…</button>
   <input type="file" id="file" accept=".json" hidden>
   <span style="width:8px"></span>
-  <button id="undo" title="Undo (Ctrl+Z)">↶ Undo</button>
-  <button id="redo" title="Redo (Ctrl+Shift+Z)">↷ Redo</button>
+  <button id="undo" title="Undo (Ctrl+Z)">↶</button>
+  <button id="redo" title="Redo (Ctrl+Shift+Z)">↷</button>
   <button id="histbtn" title="History">History</button>
+  <button id="reportbtn" title="Evidence report: model, checks, guaranteed bounds, simulation, QNX measurements, enforced policy and file hashes in one HTML file (print it to PDF)">🧾 Report</button>
   <span class="grow"></span>
   <span id="checkpill" class="pill">checking…</span>
   <button id="run" class="primary" title="Generate, build with q++, deploy to the QNX VM and run">▶ Run on QNX</button>
@@ -100,6 +101,7 @@
 <script src="/sim.js"></script>
 <script src="/rta.js"></script>
 <script src="/fix.js"></script>
+<script src="/report.js"></script>
 <script src="/runtime.js"></script>
 <script src="/app.js"></script>
 </body>

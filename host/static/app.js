@@ -714,6 +714,25 @@ function renderSimTable() {
   renderProof(rta);
 }
 
+// ---- evidence report ----------------------------------------------------------------
+async function makeReport() {
+  if (previewing || !checked) await runCheck();
+  const info = await (await fetch("/api/report-info")).json();
+  const name = checked.model.system.name;
+  const running = live && !live.error && live.components && lastSystem === name;
+  const html = await REPORT.build({
+    model: checked.model, findings: checked.findings, files: checked.files, edited: checked.edited || [],
+    sim, rta: RTA.analyse(checked.model), live: running ? live.components : null, info,
+    timeline: $("timeline").toDataURL("image/png"), labelOf});
+  const url = URL.createObjectURL(new Blob([html], {type: "text/html"}));
+  const a = document.createElement("a");
+  a.href = url; a.download = `${name}_evidence.html`; a.click();
+  window.open(url, "_blank");
+  setTimeout(() => URL.revokeObjectURL(url), 60000);
+  return html;
+}
+$("reportbtn").onclick = () => makeReport();
+
 // ---- "Fix it for me": search for settings that make every deadline provable ------
 let fixResult = null, fixFor = "";
 function renderProof(rta) {
@@ -749,13 +768,13 @@ function calibration(which) {
     const label = labelOf(c);
     if (c.timer.period_us && r.ticks > 20 && r.exec_max_us != null) {
       const holds = (c.locks || []).reduce((a, l) => a + l.hold_us, 0);
-      const measured = which === "max" ? r.exec_max_us : which === "p99" ? (r.exec_p99_us || r.exec_max_us) : r.exec_avg_us;
+      const measured = which === "max" ? r.exec_max_us : which === "p99" ? Math.min(r.exec_p99_us || r.exec_max_us, r.exec_max_us) : r.exec_avg_us;
       const base = c.timer.work_us + holds, extra = q10(measured - base), modelled = base + (c.timer.extra_us || 0);
       rows.push({name: c.name, label, what: "CPU per period", field: "timer.extra_us", from: c.timer.extra_us || 0, to: extra,
                  measured, modelled, base, drift: measured > modelled * 1.1 + 20});
     }
     if (c.server.enabled && r.reqs > 20 && r.req_max_us != null) {
-      const measured = which === "max" ? r.req_max_us : which === "p99" ? (r.req_p99_us || r.req_max_us) : r.req_avg_us;
+      const measured = which === "max" ? r.req_max_us : which === "p99" ? Math.min(r.req_p99_us || r.req_max_us, r.req_max_us) : r.req_avg_us;
       const base = c.server.reply_work_us, extra = q10(measured - base), modelled = base + (c.server.extra_us || 0);
       rows.push({name: c.name, label, what: "CPU per request", field: "server.extra_us", from: c.server.extra_us || 0, to: extra,
                  measured, modelled, base, drift: measured > modelled * 1.1 + 20});

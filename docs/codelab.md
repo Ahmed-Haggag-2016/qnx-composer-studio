@@ -183,6 +183,12 @@ Now set `brake`'s priority to 95 with **⚡ Apply live**: the log shows `priorit
 
 ---
 
+## Step 6d: The evidence report (1 min)
+
+Press **🧾 Report** in the header. It opens (and downloads) `ecu_evidence.html`: the summary at the top says how many deadlines are proven, whether QNX measured any misses and how many policy probes passed; below are the bounds with their breakdown, the measurements, the policy and the SHA-256 of every file. Print it to PDF to attach it to a review. Check one hash yourself: `sha256sum work/ecu/brake.cpp`.
+
+---
+
 ## Step 7: Take it to a project (2 min)
 
 After a run, `work/<system>/` holds everything:

@@ -32,9 +32,24 @@ type pci_server_t;
 type pipe_t;
 type pipe_t__run;
 type qconn_t;
+type qcs_actuator_t;
+type qcs_adas_t;
+type qcs_batch_t;
+type qcs_brake_t;
 type qcs_control_t;
+type qcs_controller_t;
+type qcs_display_t;
+type qcs_driver_t;
+type qcs_fast_t;
+type qcs_filter_t;
 type qcs_hog_t;
+type qcs_infotainment_t;
 type qcs_logger_t;
+type qcs_loop_t;
+type qcs_media_t;
+type qcs_medium_t;
+type qcs_slow_t;
+type qcs_steering_t;
 type random_t;
 type random_t__run;
 type slogger_t;
@@ -84,6 +99,7 @@ allow devb_t self:ability {
     pathspace
     rsrcdbmgr
     prot_exec
+    priority:0-90
     map_fixed
 };
 allow devb_t self:ability {
@@ -110,6 +126,7 @@ allow devb_t__run self:ability {
     pathspace
     rsrcdbmgr
     prot_exec
+    priority:0-90
     map_fixed
 };
 allow devb_t__run self:ability {
@@ -361,11 +378,18 @@ allow pipe_t self:ability {
     nonroot
     pathspace
     prot_exec
+    signal:13
     map_fixed
     public_channel
     settypeid:pipe_t__run
 };
 derive_type pipe_t run pipe_t__run;
+
+# === Rules for type pipe_t__run ============
+allow pipe_t__run self:ability {
+    nonroot
+    signal:13
+};
 
 # === Rules for type qconn_t ============
 allow_attach qconn_t {
@@ -386,8 +410,111 @@ allow qconn_t {
     io_sock_t
 }:channel connect;
 
+# === Rules for type qcs_actuator_t ============
+allow_attach qcs_actuator_t {
+    /dev/name/local/actuator
+    /dev/actuator
+};
+allow qcs_actuator_t self:ability {
+    nonroot
+    pathspace
+    prot_exec
+    priority:0-90
+    map_fixed
+    public_channel
+};
+
+# === Rules for type qcs_adas_t ============
+allow qcs_adas_t self:ability {
+    nonroot
+    prot_exec
+    map_fixed
+    public_channel
+};
+allow qcs_adas_t {
+    qcs_steering_t
+}:channel connect;
+
+# === Rules for type qcs_batch_t ============
+allow qcs_batch_t self:ability {
+    nonroot
+    prot_exec
+    map_fixed
+    public_channel
+};
+
+# === Rules for type qcs_brake_t ============
+allow qcs_brake_t self:ability {
+    nonroot
+    prot_exec
+    priority:0-90
+    connection
+    map_fixed
+    public_channel
+};
+allow qcs_brake_t {
+    qcs_actuator_t
+    qcs_logger_t
+}:channel connect;
+
 # === Rules for type qcs_control_t ============
 allow qcs_control_t self:ability {
+    nonroot
+    prot_exec
+    priority:0-253
+    map_fixed
+    public_channel
+};
+allow qcs_control_t {
+    qcs_filter_t
+}:channel connect;
+
+# === Rules for type qcs_controller_t ============
+allow qcs_controller_t self:ability {
+    nonroot
+    prot_exec
+    map_fixed
+    public_channel
+};
+allow qcs_controller_t {
+    qcs_driver_t
+}:channel connect;
+
+# === Rules for type qcs_display_t ============
+allow qcs_display_t self:ability {
+    nonroot
+    prot_exec
+    map_fixed
+    public_channel
+};
+allow qcs_display_t {
+    qcs_filter_t
+}:channel connect;
+
+# === Rules for type qcs_driver_t ============
+allow_attach qcs_driver_t {
+    /dev/name/local/driver
+};
+allow qcs_driver_t self:ability {
+    nonroot
+    prot_exec
+    map_fixed
+    public_channel
+};
+
+# === Rules for type qcs_fast_t ============
+allow qcs_fast_t self:ability {
+    nonroot
+    prot_exec
+    map_fixed
+    public_channel
+};
+
+# === Rules for type qcs_filter_t ============
+allow_attach qcs_filter_t {
+    /dev/name/local/filter
+};
+allow qcs_filter_t self:ability {
     nonroot
     prot_exec
     map_fixed
@@ -402,13 +529,72 @@ allow qcs_hog_t self:ability {
     public_channel
 };
 
-# === Rules for type qcs_logger_t ============
-allow qcs_logger_t self:ability {
+# === Rules for type qcs_infotainment_t ============
+allow qcs_infotainment_t self:ability {
     nonroot
     prot_exec
     map_fixed
     public_channel
 };
+
+# === Rules for type qcs_logger_t ============
+allow_attach qcs_logger_t {
+    /dev/name/local/logger
+};
+allow qcs_logger_t self:ability {
+    nonroot
+    prot_exec
+    priority:0-90
+    map_fixed
+    public_channel
+};
+
+# === Rules for type qcs_loop_t ============
+allow qcs_loop_t self:ability {
+    nonroot
+    prot_exec
+    map_fixed
+    public_channel
+};
+
+# === Rules for type qcs_media_t ============
+allow qcs_media_t self:ability {
+    nonroot
+    prot_exec
+    map_fixed
+    public_channel
+};
+
+# === Rules for type qcs_medium_t ============
+allow qcs_medium_t self:ability {
+    nonroot
+    prot_exec
+    map_fixed
+    public_channel
+};
+
+# === Rules for type qcs_slow_t ============
+allow qcs_slow_t self:ability {
+    nonroot
+    prot_exec
+    map_fixed
+    public_channel
+};
+
+# === Rules for type qcs_steering_t ============
+allow_attach qcs_steering_t {
+    /dev/name/local/steering
+};
+allow qcs_steering_t self:ability {
+    nonroot
+    prot_exec
+    priority:0-80
+    map_fixed
+    public_channel
+};
+allow qcs_steering_t {
+    qcs_actuator_t
+}:channel connect;
 
 # === Rules for type random_t ============
 allow_attach random_t {
@@ -508,20 +694,21 @@ allow user_root_t self:ability {
     network/jailroot
 };
 allow user_root_t self:ability {
-    spawn_setuid:301-303
-    spawn_setgid:301-303
+    spawn_setuid:301-306
+    spawn_setgid:301-306
     setgid:0
     spawn
     prot_exec
+    signal:0,9
     pgrp
     map_fixed
-    xprocess_query:20-22,24-25,29-30,33-34,37-38,43-44,47-48,301-303
+    xprocess_query:15,20-22,24-25,29-30,33-34,37-38,43-44,47-48,301-306
     channel_connect:slogger_t,devb_t,pipe_t,io_sock_t
-    settypeid:qcs_control_t,qcs_logger_t,qcs_hog_t
-    xprocess_mem_read:301
+    settypeid:qcs_actuator_t,qcs_steering_t,qcs_logger_t,qcs_brake_t,qcs_adas_t,qcs_infotainment_t,qcs_fast_t,qcs_medium_t,qcs_slow_t,qcs_control_t,qcs_hog_t,qcs_filter_t,qcs_display_t,qcs_driver_t,qcs_controller_t,qcs_media_t,qcs_batch_t,qcs_loop_t
+    xprocess_mem_read:15,20-22,24-25,29-30,33-34,37-38,43-44,47-48,301-306
 };
 allow user_root_t self:ability {
-    gain_priv:prot_exec,map_fixed,public_channel
+    gain_priv:pathspace,prot_exec,priority,connection,map_fixed,public_channel,channel_connect
 };
 allow user_root_t {
     devb_t

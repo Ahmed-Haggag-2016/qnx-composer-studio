@@ -21,6 +21,8 @@ Endpoints
                               policy (system part recorded on the develop image), boot it,
                               run the system there and probe what the policy denies
   POST /api/vm      {mode}    switch the VM to the develop or secure image
+  GET  /api/report-info       what the evidence report needs from the host: git commit,
+                              compiler, QNX target, image mode, policy probes
   GET  /api/job               progress of the last run
   GET  /api/live              qcs_monitor snapshot from the VM
   GET  /api/threads           pidin thread state of the running components
@@ -312,6 +314,7 @@ class Job:
         with self.lock:
             self.system, self.names = sysn, names
             self.model, self.edited = json.loads(json.dumps(m)), list(c["edited"])
+        self.save()
         for line in o.splitlines():
             if line.strip():
                 self.say("   " + re.sub(r"\s{2,}", "  ", line.strip()))
@@ -428,6 +431,7 @@ class Job:
             ok += t["ok"]
         with self.lock:
             self.probes = tests
+        self.save()
         self.say(f"6/6 probed the policy: {ok} of {len(tests)} results as the policy says")
         for t in tests:
             mark = "✓" if t["ok"] else "✗"
@@ -443,7 +447,34 @@ class Job:
         with self.lock:
             self.probes, self.policy_diff = [], []
         self.say("back on the develop image: the policy is recorded again, not enforced")
+        self.save()
         return True
+
+    # What runs survives a restart of the Studio (work/.running.json).
+    def save(self):
+        with self.lock:
+            d = {"system": self.system, "names": self.names, "model": self.model, "edited": self.edited,
+                 "mode": self.mode, "probes": self.probes, "policy_diff": self.policy_diff}
+        try:
+            WORK.mkdir(exist_ok=True)
+            (WORK / ".running.json").write_text(json.dumps(d))
+        except OSError:
+            pass
+
+    def restore(self):
+        try:
+            d = json.loads((WORK / ".running.json").read_text())
+        except (OSError, ValueError):
+            return
+        live = LIVE.get()
+        alive = {c["name"] for c in live.get("components", []) if c.get("alive")}
+        if d.get("names") and set(d["names"]) <= alive:
+            self.system, self.names, self.model, self.edited = d["system"], d["names"], d["model"], d.get("edited", [])
+            self.mode = vm_mode()
+            if self.mode == d.get("mode"):
+                self.probes, self.policy_diff = d.get("probes", []), d.get("policy_diff", [])
+            self.state = "ok"
+            self.log = [f"(Studio restarted: '{self.system}' is still running on QNX)"]
 
     def stop(self):
         sysn = self.system
@@ -453,6 +484,7 @@ class Job:
         with self.lock:
             self.names, self.model = [], None
             self.log.append(f"stopped {sysn}")
+        self.save()
         return {"reply": "stopped"}
 
 
@@ -685,6 +717,33 @@ class Threads(threading.Thread):
 THREADS = Threads()
 
 
+def report_info():
+    def run(cmd, **kw):
+        try:
+            r = subprocess.run(cmd, capture_output=True, text=True, timeout=10, **kw)
+            return (r.stdout + r.stderr).strip()
+        except (OSError, subprocess.SubprocessError):
+            return ""
+    commit = run(["git", "-C", str(ROOT), "rev-parse", "--short", "HEAD"])
+    dirty = run(["git", "-C", str(ROOT), "status", "--porcelain"])
+    env = qnx_env()
+    cc = run(["q++", "-V"], env=env) if env else ""
+    cc = next((x.strip().replace("\t", " ") for x in (cc or "").splitlines() if "gcc_ntox86_64_cxx" in x), "")
+    target, mode = "", None
+    if JOB.names:
+        try:
+            rc, o = vm("uname -a", timeout=8)
+            target = o.strip() if rc == 0 else ""
+        except subprocess.SubprocessError:
+            pass
+        mode = JOB.mode
+    snap = JOB.snapshot()
+    return {"commit": commit + (" (with uncommitted changes)" if dirty else ""), "compiler": cc,
+            "host": run(["uname", "-sr"]), "target": target, "mode": mode, "running": snap["system"] if JOB.names else None,
+            "probes": snap["probes"] if mode == "secure" else [], "policy_diff": snap["policy_diff"],
+            "enforced_for": POLICY_OF.read_text().strip() if POLICY_OF.exists() else None}
+
+
 def templates():
     out = []
     for f in sorted(TEMPLATES.glob("*.json")):
@@ -721,7 +780,7 @@ class Handler(BaseHTTPRequestHandler):
         path, _, query = self.path.partition("?")
         static = {"/": ("index.html", "text/html"), "/app.js": ("app.js", "text/javascript"),
                   "/sim.js": ("sim.js", "text/javascript"), "/rta.js": ("rta.js", "text/javascript"), "/fix.js": ("fix.js", "text/javascript"), "/runtime.js": ("runtime.js", "text/javascript"),
-                  "/style.css": ("style.css", "text/css")}
+                  "/report.js": ("report.js", "text/javascript"), "/style.css": ("style.css", "text/css")}
         if path in static:
             f, t = static[path]
             return self._send(200, (STATIC / f).read_bytes(), t + "; charset=utf-8")
@@ -733,6 +792,8 @@ class Handler(BaseHTTPRequestHandler):
             if re.fullmatch(r"[a-z0-9_-]+", name) and f.exists():
                 return self._send(200, json.loads(f.read_text()))
             return self._send(404, {"error": "no such template"})
+        if path == "/api/report-info":
+            return self._send(200, report_info())
         if path == "/api/job":
             return self._send(200, JOB.snapshot())
         if path == "/api/live":
@@ -775,6 +836,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--port", type=int, default=8080)
     a = ap.parse_args()
+    JOB.restore()
     THREADS.start()
     srv = ThreadingHTTPServer(("127.0.0.1", a.port), Handler)
     print(f"QNX Composer Studio: http://127.0.0.1:{a.port}")
