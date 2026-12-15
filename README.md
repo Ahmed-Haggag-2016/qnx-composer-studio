@@ -129,9 +129,9 @@ work/                  generated files per system (not committed)
 ## Limitations
 
 - Measurements come from QNX in QEMU/KVM: when the host is busy (or its CPU governor is `powersave`), the VM can stall for 1–4 ms and QNX reports late periods that have nothing to do with the model. Close other heavy apps for clean numbers; on real hardware this goes away.
-
-- The simulator is a model: it ignores kernel overhead, caches, interrupts and the exact QNX round-robin bookkeeping, and doesn't simulate resource-manager traffic or custom code. QNX is the reference; the Studio always shows both.
-- The generated security-policy rules are shown and saved, but the Studio runs systems on the **develop** image, which records rather than enforces. Enforcing means merging `policy.pol` into your system policy and building a secure image (see the technical reference).
+- The simulator is a model: it ignores kernel overhead, caches, interrupts and the exact QNX round-robin bookkeeping, and doesn't simulate resource-manager traffic; custom code counts only through its measured CPU time (📏 Calibrate). QNX is the reference; the Studio always shows both.
+- 🔒 Enforce builds a secure image for **one** system at a time; the system part of its policy is what `secpolgenerate` recorded on this develop image, so services you add to the image must run on the develop image first. Day-to-day runs use the develop image, which records rather than enforces.
+- The importer can't see resource-manager paths, mutexes or deadlines, and estimates the work of processes the Studio didn't build from their CPU share (it lists every guess).
 - One thread per component (plus optional resource-manager and load threads). Thread pools and more complex servers are written by hand in the generated file.
 - x86_64 builds by default; the Makefile also targets `aarch64le`, which we haven't tested on hardware.
 
