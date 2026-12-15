@@ -57,10 +57,34 @@ TEMPLATES = ROOT / "templates"
 WORK = ROOT / "work"
 RUNTIME = ROOT / "runtime"
 QNX_ENV = os.environ.get("QNX_ENV", str(Path.home() / "qnx800/qnxsdp-env.sh"))
-SSH = ["ssh", "-i", str(ROOT / "keys" / "vm_ed25519"), "-p", "2222", "-o", "StrictHostKeyChecking=no",
-       "-o", "UserKnownHostsFile=/dev/null", "-o", "LogLevel=ERROR", "-o", "ConnectTimeout=5", "root@127.0.0.1"]
-SCP = ["scp", "-O", "-q", "-i", str(ROOT / "keys" / "vm_ed25519"), "-P", "2222", "-o", "StrictHostKeyChecking=no",
-       "-o", "UserKnownHostsFile=/dev/null", "-o", "LogLevel=ERROR"]
+# Where systems run: the QEMU VM by default, or a board (--target, e.g. a Raspberry Pi 4).
+TARGET = {"login": "root@127.0.0.1", "host": "127.0.0.1", "port": 2222, "key": str(ROOT / "keys" / "vm_ed25519"),
+          "cpu": "x86_64", "vm": True}
+SSH, SCP, TGT = [], [], ""
+
+
+def configure_target(target=None, cpu=None, key=None):
+    """target: user@host[:port] of a QNX board reachable over SSH (port 8090 for qcs_monitor)."""
+    global SSH, SCP, TGT
+    if target:
+        login, _, port = target.partition(":") if target.count(":") == 1 else (target, "", "")
+        TARGET.update(login=login if "@" in login else "root@" + login, host=login.split("@")[-1], port=int(port or 22),
+                      vm=False, key=key or TARGET["key"])
+    if cpu:
+        TARGET["cpu"] = cpu
+    if key:
+        TARGET["key"] = key
+    opts = ["-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null", "-o", "LogLevel=ERROR"]
+    SSH = ["ssh", "-i", TARGET["key"], "-p", str(TARGET["port"])] + opts + ["-o", "ConnectTimeout=5", TARGET["login"]]
+    SCP = ["scp", "-O", "-q", "-i", TARGET["key"], "-P", str(TARGET["port"])] + opts
+    TGT = TARGET["login"]
+
+
+def cxx():
+    return f"-Vgcc_nto{TARGET['cpu']}_cxx"
+
+
+configure_target()
 NAME_RE = re.compile(r"^[a-z][a-z0-9_]{0,23}$")
 
 
@@ -274,7 +298,7 @@ class Job:
             self.say(f"QNX environment not found ({QNX_ENV}). Set QNX_ENV.")
             return False
         t0 = time.time()
-        r = subprocess.run(["make", "-C", str(out), f"-j{os.cpu_count() or 4}"], env=env, capture_output=True,
+        r = subprocess.run(["make", "-C", str(out), f"CPU={TARGET['cpu']}", f"-j{os.cpu_count() or 4}"], env=env, capture_output=True,
                            text=True, timeout=180)
         for line in (r.stdout + r.stderr).splitlines():
             if "error" in line or "warning" in line:
@@ -289,10 +313,10 @@ class Job:
         if r.startswith("ok"):
             self.say(f"   stopped the previous system through qcs_monitor ({r[3:]} processes)")
             time.sleep(0.3)
-        mon = ROOT / "build" / "qcs_monitor"
+        mon = ROOT / "build" / TARGET["cpu"] / "qcs_monitor"
         if not mon.exists() or mon.stat().st_mtime < (RUNTIME / "qcs_monitor.cpp").stat().st_mtime:
-            mon.parent.mkdir(exist_ok=True)
-            r = subprocess.run(["q++", "-Vgcc_ntox86_64_cxx", "-std=gnu++20", "-O2", f"-I{RUNTIME}", "-o", str(mon),
+            mon.parent.mkdir(parents=True, exist_ok=True)
+            r = subprocess.run(["q++", cxx(), "-std=gnu++20", "-O2", f"-I{RUNTIME}", "-o", str(mon),
                                 str(RUNTIME / "qcs_monitor.cpp"), "-lsocket"], env=env, capture_output=True, text=True)
             if r.returncode != 0:
                 self.say("✗ qcs_monitor build failed: " + r.stderr[-300:])
@@ -312,12 +336,12 @@ class Job:
                     return False
                 files.append(str(up))
         files += [str(out / "start.sh"), str(out / "stop.sh")]
-        r = subprocess.run(SCP + files + [f"root@127.0.0.1:/data/qcs/{sysn}/"], stdin=subprocess.DEVNULL,
+        r = subprocess.run(SCP + files + [f"{TGT}:/data/qcs/{sysn}/"], stdin=subprocess.DEVNULL,
                            capture_output=True, text=True, timeout=60)
         if r.returncode != 0:
             self.say("✗ copy failed: " + r.stderr[-300:])
             return False
-        subprocess.run(SCP + [str(mon), "root@127.0.0.1:/data/qcs/qcs_monitor.new"], stdin=subprocess.DEVNULL,
+        subprocess.run(SCP + [str(mon), f"{TGT}:/data/qcs/qcs_monitor.new"], stdin=subprocess.DEVNULL,
                        capture_output=True, timeout=60)
         # Replace the monitor only when its binary changed.
         vm("cd /data/qcs; if ! cmp -s qcs_monitor.new qcs_monitor || ! pidin -F '%n' | grep -q qcs_monitor; then "
@@ -341,6 +365,10 @@ class Job:
 
     # ---- enforced security policy -------------------------------------------------
     def _enforce(self, raw):
+        if not TARGET["vm"]:
+            self.say("✗ 🔒 Enforce builds and boots QEMU images; on a board, merge work/<system>/policy.pol into your "
+                     "image's policy and build it with mkqnximage or mkifs (see the technical reference).")
+            return False
         c = check(raw)
         m = c["model"]
         if V.has_errors(c["findings"]):
@@ -419,15 +447,16 @@ class Job:
 
     def _probe(self, m):
         env = qnx_env()
-        probe = ROOT / "build" / "qcs_probe"
+        probe = ROOT / "build" / TARGET["cpu"] / "qcs_probe"
         src = RUNTIME / "qcs_probe.cpp"
         if not probe.exists() or probe.stat().st_mtime < src.stat().st_mtime:
-            r = subprocess.run(["q++", "-Vgcc_ntox86_64_cxx", "-std=gnu++20", "-O2", "-o", str(probe), str(src)],
+            probe.parent.mkdir(parents=True, exist_ok=True)
+            r = subprocess.run(["q++", cxx(), "-std=gnu++20", "-O2", "-o", str(probe), str(src)],
                                env=env, capture_output=True, text=True)
             if r.returncode != 0:
                 self.say("✗ qcs_probe build failed: " + r.stderr[-300:])
                 return False
-        subprocess.run(SCP + [str(probe), "root@127.0.0.1:/data/qcs/qcs_probe"], stdin=subprocess.DEVNULL,
+        subprocess.run(SCP + [str(probe), f"{TGT}:/data/qcs/qcs_probe"], stdin=subprocess.DEVNULL,
                        capture_output=True, timeout=60)
         tests = probe_matrix(m)
         # Output goes to a file: the component types may not use pipes (pipe_t).
@@ -456,6 +485,9 @@ class Job:
         return ok == len(tests)
 
     def _to_develop(self, raw):
+        if not TARGET["vm"]:
+            self.say("✗ there is no VM to switch: the Studio runs against a board (--target)")
+            return False
         self.system, self.names, self.model = None, [], None
         if not switch_vm("develop", self.say):
             return False
@@ -671,7 +703,7 @@ class Live:
     def call(self, cmd, timeout=3):
         with self.lock:
             try:
-                s = socket.create_connection(("127.0.0.1", 8090), timeout=timeout)
+                s = socket.create_connection((TARGET["host"], 8090), timeout=timeout)
                 s.sendall(cmd.encode() + b"\n")
                 r = s.makefile("r").readline().strip()
                 s.close()
@@ -684,7 +716,7 @@ class Live:
             for attempt in range(2):
                 try:
                     if not self.sock:
-                        self.sock = socket.create_connection(("127.0.0.1", 8090), timeout=2)
+                        self.sock = socket.create_connection((TARGET["host"], 8090), timeout=2)
                         self.file = self.sock.makefile("r")
                     self.sock.sendall(b"get\n")
                     line = self.file.readline()
@@ -783,14 +815,14 @@ def bench():
     env = qnx_env()
     if not env:
         return {"error": f"QNX environment not found ({QNX_ENV})"}
-    exe, src = ROOT / "build" / "qcs_bench", RUNTIME / "qcs_bench.cpp"
-    exe.parent.mkdir(exist_ok=True)
+    exe, src = ROOT / "build" / TARGET["cpu"] / "qcs_bench", RUNTIME / "qcs_bench.cpp"
+    exe.parent.mkdir(parents=True, exist_ok=True)
     if not exe.exists() or exe.stat().st_mtime < src.stat().st_mtime:
-        r = subprocess.run(["q++", "-Vgcc_ntox86_64_cxx", "-std=gnu++20", "-O2", "-o", str(exe), str(src)],
+        r = subprocess.run(["q++", cxx(), "-std=gnu++20", "-O2", "-o", str(exe), str(src)],
                            env=env, capture_output=True, text=True)
         if r.returncode != 0:
             return {"error": "qcs_bench build failed: " + r.stderr[-300:]}
-    r = subprocess.run(SCP + [str(exe), "root@127.0.0.1:/data/qcs/qcs_bench"], stdin=subprocess.DEVNULL,
+    r = subprocess.run(SCP + [str(exe), f"{TGT}:/data/qcs/qcs_bench"], stdin=subprocess.DEVNULL,
                        capture_output=True, text=True, timeout=60)
     if r.returncode != 0:
         return {"error": "can't reach the QNX VM over SSH"}
@@ -820,7 +852,7 @@ def report_info():
     dirty = run(["git", "-C", str(ROOT), "status", "--porcelain"])
     env = qnx_env()
     cc = run(["q++", "-V"], env=env) if env else ""
-    cc = next((x.strip().replace("\t", " ") for x in (cc or "").splitlines() if "gcc_ntox86_64_cxx" in x), "")
+    cc = next((x.strip().replace("\t", " ") for x in (cc or "").splitlines() if f"gcc_nto{TARGET['cpu']}_cxx" in x), "")
     target, mode = "", None
     if JOB.names:
         try:
@@ -933,7 +965,13 @@ class Handler(BaseHTTPRequestHandler):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--port", type=int, default=8080)
+    ap.add_argument("--target", help="a QNX board instead of the QEMU VM: user@host[:port] (SSH; qcs_monitor uses TCP 8090)")
+    ap.add_argument("--cpu", choices=["x86_64", "aarch64le"], help="target CPU (default x86_64; aarch64le for a Raspberry Pi 4)")
+    ap.add_argument("--key", help="SSH private key for --target (default keys/vm_ed25519)")
     a = ap.parse_args()
+    configure_target(a.target, a.cpu or ("aarch64le" if a.target else None), a.key)
+    if a.target:
+        print(f"target: {TARGET['login']} port {TARGET['port']}, {TARGET['cpu']} (enforce and VM switching need the QEMU images)")
     JOB.restore()
     THREADS.start()
     srv = ThreadingHTTPServer(("127.0.0.1", a.port), Handler)

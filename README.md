@@ -69,6 +69,18 @@ Since the generated stand-in work burns CPU time (not wall time), a preempted pe
 
 **About the bound:** it is proven for the model (the configured work per period, no kernel costs), so it is never below the simulator: a fuzz test of 7,400 random variants (with mutexes) of the examples found no case where the simulator exceeded it. On real QNX in a VM, kernel costs and VM stalls can add to it (examples 3, 4, 5 and 8 above), so leave margin, and use the measured column as the reference. It is a sufficient test: a red bound means "not proven", not "will miss".
 
+## Try it in a minute (no QNX needed)
+
+Only Python 3 and a browser:
+
+```bash
+git clone <this repo> && cd qnx-composer-studio
+scripts/start.sh --no-vm            # http://127.0.0.1:8080: examples, simulator, analysis, Fix it for me, generated code
+scripts/qcs check 05_rate_monotonic # the same analysis on the command line: FAIL, exit 1
+```
+
+Everything that runs on QNX (build, deploy, measure, live tuning, enforce, import) needs the QNX SDP, below.
+
 ## Quick start
 
 You need QNX SDP 8.0 from QNX Everywhere at `~/qnx800` (set `QNX_ENV` otherwise), `qemu-system-x86_64`, Python 3 and a browser.
@@ -88,6 +100,16 @@ Then:
 5. Press **▶ Run on QNX** and compare the blue measured columns with the prediction. The **QNX (live)** tab shows the build log, `pidin` thread state and component logs.
 
 Generated files are written to `work/<system>/`, ready to copy into your project.
+
+## Run on a Raspberry Pi 4 (or another QNX board)
+
+The same Studio can target a board instead of the QEMU VM. Put a QNX 8.0 image on the board (QNX Everywhere has one for the Raspberry Pi 4), enable SSH for root with your key, and make sure the PC can reach TCP port 8090 on it (for `qcs_monitor`). Then:
+
+```bash
+python3 host/studio.py --target root@192.168.1.50 --cpu aarch64le --key ~/.ssh/id_ed25519
+```
+
+Everything is cross-built with `q++ -Vgcc_ntoaarch64le_cxx` (components, `qcs_monitor`, `qcs_bench`, `qcs_probe`; checked to build, not yet run on a Pi: we didn't have one) and deployed to `/data/qcs/` on the board. Run, live view, live tuning, calibration, kernel costs and import work the same; 🔒 Enforce builds QEMU images, so on a board you merge `work/<system>/policy.pol` into your image's policy yourself. `--target root@127.0.0.1:2222 --cpu x86_64` treats the VM as a board, which is how the board path was tested.
 
 ## Build and run details
 

@@ -8,6 +8,12 @@
 
 QNX gives you everything hard real time needs: fixed-priority scheduling, runmasks, synchronous message passing with priority inheritance, mutex protocols, a security policy per process. Getting the combination right is still build, flash, measure, repeat, and the classic bugs (priority inversion, a server that doesn't inherit, a mutex without a protocol, a loop pinned to the busy CPU) show up late. We wanted a tool that shows the effect of a QNX setting the moment you change it, proves it, and then checks it on the real kernel.
 
+## Who it's for
+
+- **QNX teams in automotive, robotics, medical and industrial control**, for designing a system before writing it, checking an existing one (import it from the target), and producing the evidence a safety review asks for (requirements traced to bounds, measurements and an enforced policy; a CI gate on every change).
+- **Training and universities**: eight examples and a codelab that teach QNX scheduling, message passing, mutex protocols and security by changing one setting and watching the effect, then confirming it on the real kernel.
+- **Anyone evaluating QNX**: try it in a minute with only Python (`scripts/start.sh --no-vm`), then run it on QNX 8.0 in QEMU or on a Raspberry Pi 4.
+
 ## What it does
 
 - **Configure** a system as components (priority, policy, CPUs, period, work, deadline, channel, inheritance, sends, mutexes, resource manager, CPU load, user, security type, custom C++), with drafts and undo.
@@ -18,6 +24,9 @@ QNX gives you everything hard real time needs: fixed-priority scheduling, runmas
 - **⚡ Apply live:** change priority, CPUs, period, work or load in the running processes without a rebuild.
 - **📏 Calibrate:** the runtime measures CPU time per period (`CLOCK_THREAD_CPUTIME_ID`, 99th percentile) and the model learns what your code really costs.
 - **🔒 Enforce policy:** builds an image whose kernel enforces the generated policy (system rules recorded by `secpolgenerate`), boots it, runs the system and probes it as each component's type and user: 28 of 28 results as the policy says on the vehicle ECU.
+- **Existing programs** become components: your binary is started with the component's priority, runmask, user and security type, watched and calibrated like the rest.
+- **⏱ Kernel costs**: `qcs_bench` measures MsgSend, pulse and context-switch cost and timer release jitter on the target (and the monitor's own load); the simulator and the bound include them.
+- **Requirements traceability**: each component's timing and isolation requirement (your IDs) is traced to its evidence with a status, plus a freedom-from-interference table.
 - **⇩ Import** any running QNX processes into a model (68 of 72 fields identical on a round trip).
 - **🧾 Evidence report** (HTML/PDF) and a **command line for CI** (`qcs check` fails the build when a deadline isn't proven; JUnit output).
 - **Learn:** eight examples, each one QNX lesson, plus a codelab.
@@ -43,7 +52,7 @@ How much of QNX's real-time behaviour follows from a few rules (priority inherit
 
 ## What's next
 
-Raspberry Pi 4 as a target, tracelogger import, adaptive partitioning when available, and resource-manager paths and mutexes in the importer.
+Running the board path on a real Raspberry Pi 4 (it cross-builds today), tracelogger import, thread pools per component, adaptive partitioning when available, and resource-manager paths and mutexes in the importer.
 
 ## Built with
 
