@@ -29,6 +29,9 @@ Endpoints
   POST /api/trace             capture a kernel trace on the target (tracelogger, ~0.4 s, kernel
                               calls and interrupts filtered), decode it with traceprinter on the
                               host: per-component run/ready/blocked segments and per-CPU owners
+  GET  /api/activity          the activity log (work/activity.jsonl): every change made in the
+                              Studio and every action on QNX, SHA-256 hash-chained; chain check
+  POST /api/activity {kind, text, detail, model}  append an entry (the page logs model edits)
   GET  /api/report-info       what the evidence report needs from the host: git commit,
                               compiler, QNX target, image mode, policy probes
   GET  /api/job               progress of the last run
@@ -38,6 +41,7 @@ Endpoints
 Standard library only. SSH commands are fixed strings plus validated names.
 """
 import argparse
+import hashlib
 import tempfile
 import json
 import os
@@ -251,10 +255,13 @@ class Job:
                 return False
             self.state, self.log, self.t = "running", [], time.time()
         steps = {"run": self._steps, "enforce": self._enforce, "develop": self._to_develop}[what]
-        threading.Thread(target=self._run, args=(raw, steps), daemon=True).start()
+        title = {"run": "▶ Run on QNX", "enforce": "🔒 Enforce policy on QNX", "develop": "back to the develop image"}[what]
+        sysn = (raw.get("system") or {}).get("name", "") if isinstance(raw, dict) else ""
+        ACT.add("qnx", f"{title}{': ' + sysn if sysn else ''}: started", model=raw if what != "develop" else None)
+        threading.Thread(target=self._run, args=(raw, steps, title), daemon=True).start()
         return True
 
-    def _run(self, raw, steps):
+    def _run(self, raw, steps, title=""):
         try:
             ok = steps(raw)
             with self.lock:
@@ -263,6 +270,11 @@ class Job:
             self.say(f"error: {e.__class__.__name__}: {e}")
             with self.lock:
                 self.state = "failed"
+        with self.lock:
+            state, log = self.state, list(self.log)
+        key = [x.strip() for x in log if x[:2] in ("1/", "2/", "3/", "4/", "5/", "6/") or x.lstrip().startswith(("✗", "⚠"))]
+        ACT.add("qnx", f"{title}: {'done' if state == 'ok' else 'FAILED'}", key[-12:],
+                model=raw if title != "back to the develop image" else None)
 
     def _steps(self, raw):
         c = check(raw)
@@ -532,12 +544,77 @@ class Job:
         r = LIVE.call("stopall")
         if not r.startswith("ok") and sysn and NAME_RE.match(sysn):
             vm(f"/data/qcs/{sysn}/stop.sh", timeout=20)
+        ACT.add("qnx", f"■ Stop: {sysn}")
         with self.lock:
             self.names, self.model = [], None
             self.log.append(f"stopped {sysn}")
         self.save()
         return {"reply": "stopped"}
 
+
+# ---- activity log: append-only, hash-chained ------------------------------------------
+class Activity:
+    """work/activity.jsonl: one JSON object per line. Each entry's "hash" is SHA-256 over the
+    previous entry's hash and this entry's content, so changing or deleting any line breaks
+    the chain from there on (GET /api/activity reports where)."""
+
+    def __init__(self):
+        self.lock, self.path, self.last, self.n = threading.Lock(), WORK / "activity.jsonl", "0" * 64, 0
+        try:
+            for line in self.path.read_text().splitlines():
+                e = json.loads(line)
+                self.last, self.n = e["hash"], self.n + 1
+        except (OSError, ValueError, KeyError):
+            pass
+
+    @staticmethod
+    def model_sha(raw):
+        try:
+            return hashlib.sha256(json.dumps(M.normalize(raw), indent=2, ensure_ascii=False).encode()).hexdigest()
+        except Exception:  # noqa: BLE001 - a log must never fail the action it records
+            return None
+
+    def add(self, kind, text, detail=None, model=None, source="studio"):
+        with self.lock:
+            e = {"n": self.n + 1, "t": time.strftime("%Y-%m-%d %H:%M:%S"), "kind": str(kind)[:20], "source": source,
+                 "text": str(text)[:300], "detail": [str(x)[:300] for x in (detail or [])][:40],
+                 "model_sha": self.model_sha(model) if model is not None else None, "prev": self.last}
+            e["hash"] = hashlib.sha256((self.last + json.dumps(e, sort_keys=True, ensure_ascii=False)).encode()).hexdigest()
+            try:
+                WORK.mkdir(exist_ok=True)
+                with self.path.open("a") as f:
+                    f.write(json.dumps(e, ensure_ascii=False) + "\n")
+                self.last, self.n = e["hash"], self.n + 1
+            except OSError:
+                pass
+            return e
+
+    def read(self, limit=1000):
+        try:
+            lines = self.path.read_text().splitlines()
+        except OSError:
+            return {"entries": [], "chain_ok": True, "count": 0, "head": self.last}
+        prev, ok, broken = "0" * 64, True, None
+        entries = []
+        for i, line in enumerate(lines):
+            try:
+                e = json.loads(line)
+                h = e.pop("hash")
+                good = e.get("prev") == prev and hashlib.sha256(
+                    (prev + json.dumps(e, sort_keys=True, ensure_ascii=False)).encode()).hexdigest() == h
+                e["hash"] = h
+            except (ValueError, KeyError):
+                e, good, h = {"n": i + 1, "text": "(unreadable line)", "kind": "error"}, False, ""
+            if not good and ok:
+                ok, broken = False, i + 1
+            e["verified"] = good and ok
+            entries.append(e)
+            prev = h
+        return {"entries": entries[-limit:], "count": len(entries), "chain_ok": ok, "broken_at": broken,
+                "head": prev, "file": str(self.path.relative_to(ROOT))}
+
+
+ACT = Activity()
 
 JOB = Job()
 REC = ROOT / "vm" / "policy" / "recorded.pol"
@@ -694,6 +771,10 @@ def tune(raw, quiet=False):
         JOB.say(f"… {x['component'] or 'system'}: {', '.join(x['fields'])}: needs Run on QNX (rebuild)")
     if not applied and not rebuild and not quiet:
         JOB.say("⚡ nothing to change: QNX already runs these settings")
+    if applied or rebuild:
+        ACT.add("qnx", "⚡ Apply live" + (" (auto)" if quiet else ""),
+                [f"{x['component']}: {', '.join(x['fields'])} → {'applied (tuning ' + str(x['gen']) + ')' if x['ok'] else x['reply']}" for x in applied] +
+                [f"{x['component'] or 'system'}: {', '.join(x['fields'])} needs Run on QNX" for x in rebuild], model=raw)
     return {"ok": all(x["ok"] for x in applied), "applied": applied, "rebuild": rebuild}
 
 
@@ -800,6 +881,7 @@ def scan():
     except ValueError:
         return {"error": "qcs_monitor not reachable: run any system on QNX once, so the monitor is installed"}
     SCAN["data"] = d
+    ACT.add("qnx", f"⇩ Scanned the QNX target: {len(d.get('procs', []))} processes")
     return {"candidates": importer.candidates(d), "cpus": d.get("cpus"), "window_s": d.get("window_s")}
 
 
@@ -811,6 +893,8 @@ def import_model(body):
     if not pids:
         return {"error": "select at least one process"}
     model, notes = importer.to_model(d, pids, LIVE.get(), body.get("name") or "imported")
+    ACT.add("import", f"⇩ Imported {len(model['components'])} processes as model '{model['system']['name']}'",
+            [f"{n['component']}: {'; '.join(n['notes'])}" for n in notes], model=model)
     return {"model": model, "notes": notes}
 
 
@@ -841,6 +925,9 @@ def bench():
         d["target"] = ""
     d["mode"] = vm_mode()
     d["monitor"] = LIVE.get().get("monitor")  # its own CPU per snapshot: platform load
+    ACT.add("qnx", "⏱ Measured kernel costs (qcs_bench)",
+            [f"{k}: p50 {d[k]['p50']:.2f} µs, p99 {d[k]['p99']:.2f} µs, max {d[k]['max']:.2f} µs" for k in ("msg", "pulse", "jitter")] +
+            ([f"qcs_monitor per snapshot: max {d['monitor']['get_cpu_max_us']:.0f} µs"] if d.get("monitor") else []))
     return d
 
 
@@ -905,6 +992,8 @@ def trace():
     for k, prev in enumerate(on_cpu):
         if prev:
             cpus[k].append([round(us(prev[1]), 1), round(us(t1), 1), prev[0]])
+    ACT.add("qnx", "📼 Trace on QNX (tracelogger)", [f"{round(us(t1) / 1000)} ms captured, {len(ev)} scheduling events, "
+                                                      f"components: {', '.join(sorted(lanes))}"])
     return {"span_us": round(us(t1), 1), "events": len(ev), "lanes": lanes, "cpus": cpus,
             "captured": time.strftime("%H:%M:%S"), "target": TARGET["login"]}
 
@@ -933,7 +1022,8 @@ def report_info():
     return {"commit": commit + (" (with uncommitted changes)" if dirty else ""), "compiler": cc,
             "host": run(["uname", "-sr"]), "target": target, "mode": mode, "running": snap["system"] if JOB.names else None,
             "probes": snap["probes"] if mode == "secure" else [], "policy_diff": snap["policy_diff"],
-            "enforced_for": POLICY_OF.read_text().strip() if POLICY_OF.exists() else None}
+            "enforced_for": POLICY_OF.read_text().strip() if POLICY_OF.exists() else None,
+            "activity": {k: v for k, v in ACT.read(40).items() if k != "file"}}
 
 
 def templates():
@@ -987,6 +1077,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(404, {"error": "no such template"})
         if path == "/api/scan":
             return self._send(200, scan())
+        if path == "/api/activity":
+            return self._send(200, ACT.read())
         if path == "/api/report-info":
             return self._send(200, report_info())
         if path == "/api/job":
@@ -1010,6 +1102,12 @@ class Handler(BaseHTTPRequestHandler):
             if not NAME_RE.match(name):
                 return self._send(200, {"ok": False, "error": "invalid component name"})
             return self._send(200, compile_component(b.get("model") or {}, name))
+        if self.path == "/api/activity":
+            b = self._body()
+            if not b.get("text"):
+                return self._send(400, {"error": "text missing"})
+            e = ACT.add(b.get("kind", "edit"), b["text"], b.get("detail") or [], b.get("model"), source="page")
+            return self._send(200, {"n": e["n"], "hash": e["hash"]})
         if self.path == "/api/trace":
             return self._send(200, trace())
         if self.path == "/api/bench":

@@ -24,9 +24,57 @@ const hist = [];             // undo history: {label, json, t, key}
 let hpos = -1;
 
 // ---- undo / redo --------------------------------------------------------------
+// ---- activity log: every model change, with the fields that changed ---------------
+function flatModel(m) {
+  const out = {};
+  const walk = (v, p) => {
+    if (v && typeof v === "object" && !Array.isArray(v)) { for (const k of Object.keys(v)) walk(v[k], p ? p + "." + k : k); return; }
+    out[p] = JSON.stringify(v);
+  };
+  const m2 = JSON.parse(JSON.stringify(m || {}));
+  // components and mutexes by name, so a reorder doesn't look like a change of every field
+  const comps = {}; for (const c of m2.components || []) comps[c.name || "?"] = c;
+  const mx = {}; for (const x of m2.mutexes || []) mx[x.name || "?"] = x;
+  walk({system: m2.system, components: comps, mutexes: mx, overrides: Object.fromEntries(Object.keys(m2.overrides || {}).map(k => [k, "(" + (m2.overrides[k] || "").length + " chars)"]))}, "");
+  return out;
+}
+function modelDiff(a, b) {
+  const fa = flatModel(a), fb = flatModel(b), out = [];
+  for (const k of new Set([...Object.keys(fa), ...Object.keys(fb)])) {
+    if (fa[k] === fb[k]) continue;
+    const short = v => v === undefined ? "–" : v.length > 60 ? v.slice(0, 57) + "…" : v;
+    out.push(`${k}: ${short(fa[k])} → ${short(fb[k])}`);
+  }
+  return out.slice(0, 40);
+}
+let logBase = null, logLabels = [], logTimer = null;
+function logActivity(kind, text, detail = [], m = model) {
+  fetch("/api/activity", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({kind, text, detail, model: m})})
+    .then(() => { if (!$("p-activity").hidden) loadActivity(); }).catch(() => {});
+}
+function flushLog() {
+  clearTimeout(logTimer);
+  if (!logLabels.length) return;
+  let detail = modelDiff(logBase, model);
+  if (detail.length >= 30) {  // the whole model was replaced (example, import, file)
+    detail = [`whole model replaced: ${(model.components || []).length} components, system '${(model.system || {}).name}'`, ...detail.slice(0, 5), "…"];
+  }
+  const text = [...new Set(logLabels)].join(" · ");
+  logLabels = []; logBase = JSON.parse(JSON.stringify(model));
+  if (detail.length) logActivity("edit", text, detail);
+}
+
 function commit(label, key = null) {
   const json = JSON.stringify(model);
   if (hpos >= 0 && hist[hpos].json === json) return;
+  // Log it (typing in a field is collected into one entry after a short pause).
+  if (hpos < 0) logBase = JSON.parse(json);  // the model the page opened with: not a change
+  else {
+    if (logBase === null) logBase = JSON.parse(hist[hpos].json);
+    logLabels.push(label);
+  }
+  clearTimeout(logTimer);
+  logTimer = setTimeout(flushLog, key ? 1500 : 200);
   const now = Date.now();
   // Typing in one field: merge into the previous step instead of one step per key.
   if (key && hpos >= 0 && hist[hpos].key === key && now - hist[hpos].t < 2000 && hpos === hist.length - 1) {
@@ -43,8 +91,12 @@ function goto(i) {
   if (i < 0 || i >= hist.length) return;
   if (draft && draft.dirty && !confirm("Undo discards your unsaved changes to this component. Continue?")) return;
   draft = null;
+  flushLog();
+  const before = model, from = hpos;
   hpos = i;
   model = JSON.parse(hist[i].json);
+  logActivity("edit", `${i < from ? "↶ undo" : "↷ redo"} to step ${i + 1}: ${hist[i].label}`, modelDiff(before, model));
+  logBase = JSON.parse(JSON.stringify(model));
   selected = Math.min(selected, Math.max(0, model.components.length - 1));
   afterChange(true);
 }
@@ -878,7 +930,38 @@ async function makeReport() {
   setTimeout(() => URL.revokeObjectURL(url), 60000);
   return html;
 }
-$("reportbtn").onclick = () => makeReport();
+$("reportbtn").onclick = async () => {
+  await makeReport();
+  logActivity("report", `🧾 evidence report generated: ${checked.model.system.name}_evidence.html`, [], checked.model);
+};
+
+// ---- Activity tab -----------------------------------------------------------------------
+let actData = null;
+async function loadActivity() {
+  try { actData = await (await fetch("/api/activity")).json(); } catch (e) { return; }
+  renderActivity();
+}
+function renderActivity() {
+  if (!actData) return;
+  const st = $("actstate");
+  st.className = "pill " + (actData.chain_ok ? "ok" : "bad");
+  st.textContent = actData.chain_ok ? `${actData.count} entries · hash chain verified ✓` : `chain BROKEN at entry ${actData.broken_at}: the log was changed`;
+  st.title = `head ${actData.head}`;
+  const f = $("actfilter").value;
+  const rows = actData.entries.filter(e => !f || e.kind === f).slice().reverse();
+  $("actlist").innerHTML = rows.length ? rows.map(e => `<div class="act ${e.kind}${e.verified ? "" : " bad"}">
+    <div class="acth"><span class="actn">#${e.n}</span><span class="actt">${esc(e.t || "")}</span><span class="actk">${esc(e.kind)}</span>
+      <span class="acttext">${esc(e.text)}</span>${e.model_sha ? `<code class="acth2" title="SHA-256 of the model at this point">model ${e.model_sha.slice(0, 12)}</code>` : ""}</div>
+    ${e.detail && e.detail.length ? `<ul>${e.detail.map(d => `<li>${esc(d)}</li>`).join("")}</ul>` : ""}
+    <div class="acthash" title="SHA-256(previous hash + this entry)">${e.verified ? "✓" : "✗"} ${esc((e.hash || "").slice(0, 16))}…</div></div>`).join("")
+    : `<p class="hint">Nothing logged yet.</p>`;
+}
+$("actfilter").onchange = renderActivity;
+$("actexport").onclick = async () => {
+  const d = await (await fetch("/api/activity")).json();
+  download("activity.jsonl", d.entries.map(e => { const x = {...e}; delete x.verified; return JSON.stringify(x); }).join("\n") + "\n");
+};
+setInterval(() => { if (!$("p-activity").hidden) loadActivity(); }, 3000);
 
 // ---- "Fix it for me": search for settings that make every deadline provable ------
 let fixResult = null, fixFor = "";
@@ -1285,6 +1368,7 @@ function showTab(bar, t) {
   if (t === "sim") renderSim();
   if (t === "runtime") RT.render(live, (checked ? checked.model.components : model.components), labelOf, colorOf, fmtUs, esc);
   if (t === "json") $("json").value = JSON.stringify(model, null, 2);
+  if (t === "activity") loadActivity();
 }
 for (const bar of ["ltabs", "mtabs", "rtabs"]) document.querySelectorAll(`#${bar} button[data-t]`).forEach(b => b.onclick = () => showTab(bar, b.dataset.t));
 

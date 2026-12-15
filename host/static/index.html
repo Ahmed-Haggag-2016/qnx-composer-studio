@@ -75,13 +75,20 @@
   <div class="splitter" title="Drag to resize · double-click to reset"></div>
   <!-- 3. Generated code + QNX -->
   <section class="col">
-    <nav class="tabs" id="rtabs"><button data-t="code" class="on">Generated code</button><button data-t="qnx">QNX (live)</button><button class="maxbtn" title="Maximize this panel">⤢</button></nav>
+    <nav class="tabs" id="rtabs"><button data-t="code" class="on">Generated code</button><button data-t="qnx">QNX (live)</button><button data-t="activity" title="Every change made in the Studio and every action on QNX, hash-chained">Activity</button><button class="maxbtn" title="Maximize this panel">⤢</button></nav>
     <div class="pane" id="p-code">
       <div class="filebar"><select id="files"></select><span class="badge" id="edited"></span>
         <button class="small" id="revert" hidden>Revert to generated</button>
         <span class="grow" style="flex:1"></span><button class="small" id="copy">Copy</button><button class="small" id="dl">Download</button></div>
       <div class="cc-status" id="fcc"></div>
       <textarea id="code" spellcheck="false"></textarea>
+    </div>
+    <div class="pane" id="p-activity" hidden>
+      <div class="actbar"><span id="actstate" class="pill">activity log</span>
+        <select id="actfilter"><option value="">everything</option><option value="edit">model changes</option><option value="qnx">QNX actions</option><option value="report">reports</option></select>
+        <span class="grow" style="flex:1"></span><button class="small" id="actexport" title="Download work/activity.jsonl">Export</button></div>
+      <div class="hint" style="margin:4px 0 8px">Every change made in the Studio (with the exact fields, old → new) and every action on QNX with its result. Kept by the server in <code>work/activity.jsonl</code>; each entry carries the SHA-256 of the previous one, so a changed or deleted line breaks the chain, and the SHA-256 of the model at that moment (as in the evidence report).</div>
+      <div id="actlist"></div>
     </div>
     <div class="pane" id="p-qnx" hidden>
       <h2>Kernel costs</h2>

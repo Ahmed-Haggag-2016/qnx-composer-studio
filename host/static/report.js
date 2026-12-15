@@ -190,6 +190,10 @@ ${diffRows ? `<h3>Recorded on the develop image vs generated</h3><table><tr><th>
 <table><tr><th>file</th><th>bytes</th><th>SHA-256</th></tr>${hashes.map(h => `<tr><td>${esc(h.name)}${h.edited ? " ✎" : ""}</td><td>${h.bytes}</td><td><code>${h.sha}</code></td></tr>`).join("")}
 <tr><td>model (normalised JSON, appendix)</td><td>${modelJson.length}</td><td><code>${modelSha}</code></td></tr></table>
 
+<h2>9. Activity log</h2>
+${info.activity && info.activity.count ? `<p>${info.activity.count} entries in <code>work/activity.jsonl</code>, SHA-256 hash chain ${info.activity.chain_ok ? "<b class=\"ok\">verified</b>" : `<b class="bad">broken at entry ${info.activity.broken_at}</b>`}; head <code>${esc(info.activity.head)}</code>. The model above has SHA-256 <code>${modelSha.slice(0, 16)}…</code>; entries with the same model hash describe this exact model. Last ${info.activity.entries.length}:</p>
+<table><tr><th>#</th><th>time</th><th>kind</th><th>what</th><th>model</th></tr>${info.activity.entries.slice().reverse().map(e => `<tr><td>${e.n}</td><td>${esc(e.t || "")}</td><td>${esc(e.kind)}</td><td>${esc(e.text)}${e.detail && e.detail.length ? `<div class="small">${e.detail.slice(0, 6).map(esc).join("<br>")}</div>` : ""}</td><td><code class="${e.model_sha === modelSha ? "ok" : ""}">${e.model_sha ? e.model_sha.slice(0, 10) : ""}</code></td></tr>`).join("")}</table>` : "<p>No activity logged.</p>"}
+
 <h2>Appendix: model</h2><pre>${esc(modelJson)}</pre>
 <p class="small">QNX Composer Studio is a development and learning tool. This report collects engineering evidence; it is not a certification artifact by itself.</p>
 </body></html>`;
