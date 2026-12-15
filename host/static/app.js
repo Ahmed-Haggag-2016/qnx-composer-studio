@@ -266,6 +266,7 @@ function renderForm() {
       ${field("enabled", "server.enabled", "check")}
       ${field("work per request", "server.reply_work_us", "number", {min: 0, step: 10, hint: "µs"})}
       ${field("measured extra", "server.extra_us", "number", {min: 0, step: 10, hint: "µs per request (📏 Calibrate)"})}
+      ${field("worker threads", "server.threads", "number", {min: 1, max: 16, hint: "1 = this thread; more = a pool serving requests at once"})}
       ${field("priority inherit.", "server.priority_inheritance", "check", {hint: "off = _NTO_CHF_FIXED_PRIORITY"})}
     </fieldset>
     <fieldset><legend>sends (every N periods)</legend>

@@ -18,6 +18,7 @@
       if (c.timer.period_us && rnd() < 0.5) c.timer.work_us = Math.round(c.timer.work_us * (0.3 + rnd() * 1.5));
       if (c.timer.period_us && rnd() < 0.3) c.timer.period_us = Math.round(c.timer.period_us * (0.6 + rnd()));
       if (c.server && c.server.enabled && rnd() < 0.3) c.server.priority_inheritance = !c.server.priority_inheritance;
+      if (c.server && c.server.enabled && rnd() < 0.4) c.server.threads = 1 + Math.floor(rnd() * 3);
       if (rnd() < 0.2) c.cpus = [Math.floor(rnd() * 2)];
       for (const l of c.locks || []) if (rnd() < 0.5) l.hold_us = Math.round(l.hold_us * (0.2 + rnd() * 1.5));
     }

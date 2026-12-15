@@ -40,6 +40,17 @@ const SIM = (() => {
                  blockedOn: null, prio: c.priority, held: []};
       byName[c.name] = t;
       threads.push(t);
+      // A server with a worker pool: requests and pulses go to its workers.
+      if (c.server && c.server.enabled && (c.server.threads || 1) > 1) {
+        t.workers = [];
+        for (let w = 0; w < c.server.threads; w++) {
+          const wt = {id: threads.length, comp: ci, name: c.name + "·w" + w, kind: "worker", base: c.priority, policy: c.policy,
+                      mask: mask || all, jobs: [], job: null, state: "idle", seq: 0, slice: RR_SLICE, cpu: -1, blockedOn: null,
+                      prio: c.priority, held: []};
+          t.workers.push(wt);
+          threads.push(wt);
+        }
+      }
       for (let i = 0; i < (c.load ? c.load.threads : 0); i++) {
         threads.push({id: threads.length, comp: ci, name: c.name + "·load", kind: "load", base: c.load.priority,
                       policy: "RR", mask: mask || all, duty: c.load.duty_pct, state: "ready", seq: seqCounter++,
@@ -122,6 +133,18 @@ const SIM = (() => {
       if (!wasRunning) ready(t);
     }
 
+    // To a component: its main thread, or for requests and pulses its least busy worker.
+    function deliverTo(target, job, now) {
+      if (target.workers && job.type !== "tick") {
+        let best = target.workers[0];
+        for (const w of target.workers) {
+          const load = x => (x.job ? 1 : 0) + x.jobs.length;
+          if (load(w) < load(best)) best = w;
+        }
+        target = best;
+      }
+      deliver(target, job, now);
+    }
     function deliver(target, job, now) {
       job.arrive = now;
       target.jobs.push(job);
@@ -151,7 +174,7 @@ const SIM = (() => {
         if (s.unlock) { if (mutexes[s.unlock]) release(mutexes[s.unlock], now); continue; }
         if (s.pulse) {
           const tgt = byName[s.pulse];
-          if (tgt) deliver(tgt, {type: "pulse", prio: t.prio, runPrio: t.prio, left: PULSE_US + 2 * SW, steps: []}, now);
+          if (tgt) deliverTo(tgt, {type: "pulse", prio: t.prio, runPrio: t.prio, left: PULSE_US + 2 * SW, steps: []}, now);
           continue;
         }
         if (s.send) {
@@ -159,7 +182,7 @@ const SIM = (() => {
           if (!tgt || !comps[tgt.comp].server.enabled) continue;
           const sc = comps[tgt.comp];
           const pi = sc.server.priority_inheritance;
-          deliver(tgt, {type: "req", client: t, prio: t.prio, runPrio: pi ? t.prio : sc.priority,
+          deliverTo(tgt, {type: "req", client: t, prio: t.prio, runPrio: pi ? t.prio : sc.priority,
                         left: (sc.server.reply_work_us || 0) + (sc.server.extra_us || 0) + STEP_SEND_US + 2 * SW, steps: []}, now);
           t.state = "blocked";
           t.blockedOn = tgt.name;
@@ -260,7 +283,8 @@ const SIM = (() => {
       // 4. Record and run one step.
       comps.forEach((c, ci) => {
         const t = byName[c.name];
-        const v = t.state === "running" ? "run" : t.state === "ready" ? "wait" : t.state === "blocked" ? "blocked" : null;
+        const all = [t, ...(t.workers || [])];
+        const v = all.some(x => x.state === "running") ? "run" : all.some(x => x.state === "ready") ? "wait" : t.state === "blocked" ? "blocked" : null;
         if (v) push(lanes[ci], now, v);
         if (v === "run") stats[ci].run += DT;
         if (v === "wait") stats[ci].waitCpu += DT;
@@ -270,7 +294,7 @@ const SIM = (() => {
         if (t) { cpuBusy[k] += DT; push(cpuLanes[k], now, t.kind === "load" ? `${t.comp}L` : `${t.comp}`); }
       }
       for (const t of chosen) {
-        if (t.kind === "main") advance(t, now);
+        if (t.kind === "main" || t.kind === "worker") advance(t, now);
         if (t.policy === "RR") {
           t.slice -= DT;
           if (t.slice <= 0 && t.state === "running") {  // time slice used up: back of the queue

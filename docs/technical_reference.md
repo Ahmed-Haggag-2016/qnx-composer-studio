@@ -152,6 +152,10 @@ Section 7 adds freedom from interference per component: spatial isolation, the c
 
 `POST /api/trace`: `tracelogger -n 20 -F 1 -F 2 -f /data/qcs/qcs.kev` on the target (20 buffers ≈ 0.3–0.4 s, a few hundred KB; an unfiltered, time-limited trace was tens of MB per second and starved the VM's sshd in our test), `scp` back, `traceprinter -f` on the host. From the `THREAD` events: per CPU, each `THRUNNING` starts a segment for that thread until the next one on that CPU (pid 1 threads ≤ number of CPUs are the idle threads, other pid 1 threads are the kernel); per component, its main thread's state (`THRUNNING` run, `THREADY` ready, `THSEND`/`THREPLY`/`THMUTEX` blocked). The page aligns the trace on the first run of the shortest-period component.
 
+## 4b10. Worker pools
+
+`server.threads` > 1. **Code:** `worker()` threads (component priority and runmask; inheritance raises them per request) run `MsgReceive` on the named channel and handle connects, requests (`worker_got_message`/`worker_replied`, statistics under a mutex) and user pulses; the main thread creates a private channel (`tchid`) for its timer and live tuning, and takes the same lock around `tick_begin`/`tick_end`. **Simulator:** N worker threads; requests and pulses go to the least busy worker; the component's lane shows running if any of its threads runs. **Analysis:** the server's own tick no longer blocks its requests (and vice versa), and a client waits for other requests only if their number can reach N. A pool server with sends is rejected (rule `pool-sends`). Parity and fuzz tests include random pool sizes.
+
 ## 4c. Mutexes
 
 - **Model:** `mutexes: [{name, protocol: inherit|ceiling|none, ceiling}]` at the top level; per component `locks: [{mutex, hold_us}]`, taken in order every period after the work and before the sends.

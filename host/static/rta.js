@@ -47,6 +47,7 @@ const RTA = (() => {
     const q = x => Math.ceil((x || 0) / DT) * DT;         // rounded up to a step
     const serveCost = sv => q((sv.server.reply_work_us || 0) + (sv.server.extra_us || 0) + SEND_US + 2 * SW) + DT;
     const isServer = sv => sv && sv.server && sv.server.enabled;
+    const workers = sv => (isServer(sv) && sv.server.threads > 1 ? sv.server.threads : 0);  // worker pool size
     const mxBy = Object.fromEntries((model.mutexes || []).map(m => [m.name, m]));
     const holds = c => (c.locks || []).filter(l => mxBy[l.mutex]).reduce((a, l) => a + q(l.hold_us) + DT, 0);
     const ownC = c => q(((c.timer || {}).work_us || 0) + ((c.timer || {}).extra_us || 0) + 2 * SW) + DT + holds(c);
@@ -141,7 +142,8 @@ const RTA = (() => {
       // when the tick is released; that job runs to completion first.
       let B = 0;
       // That job runs at its own (lower) priority, so others can preempt it meanwhile.
-      for (const j of jobs) if (j.owner === c.name && j.client !== c.name && j.prio < c.priority)
+      // (Not with a worker pool: requests and pulses then run in the workers, not this thread.)
+      if (!workers(c)) for (const j of jobs) if (j.owner === c.name && j.client !== c.name && j.prio < c.priority)
         B = Math.max(B, solve(j.C, 0, j.prio, mi, x => mine(x) || x === j || sameClient(x, j)).r);
       const own = solve(ownC(c), B, c.priority, mi, mine);
       // A period that isn't a whole number of 10 µs steps is released up to one step early.
@@ -196,8 +198,11 @@ const RTA = (() => {
         const pi = sv.server.priority_inheritance, p = pi ? c.priority : sv.priority;
         // ...each finishing at its own priority, preemptible by others meanwhile.
         const skipSv = x => mine(x) || x.name === sv.name || x.lockOf === sv.name;
-        let busy = sv.timer && sv.timer.period_us ? solve(ownC(sv), 0, sv.priority, mask(sv), skipSv).r : 0;
-        for (const j of jobs) if (j.owner === sv.name && j.client !== c.name && j.prio < p)
+        // A worker pool: the server's own tick runs in another thread, and a request waits
+        // only if the other clients' work can occupy every worker.
+        const nw = workers(sv), others = jobs.filter(j => j.owner === sv.name && j.client !== c.name);
+        let busy = !nw && sv.timer && sv.timer.period_us ? solve(ownC(sv), 0, sv.priority, mask(sv), skipSv).r : 0;
+        if (!nw || others.length >= nw) for (const j of others) if (j.prio < p)
           busy = Math.max(busy, solve(j.C, 0, j.prio, mask(sv), x => skipSv(x) || x === j || sameClient(x, j)).r);
         const req = solve(serveCost(sv) + DT, busy, p, mask(sv), mine);
         C += serveCost(sv) + DT; B += busy; hpN += req.hp;

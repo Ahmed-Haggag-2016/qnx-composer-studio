@@ -57,6 +57,10 @@ def validate(model):
                 out.append(_f("warning", n, "program", "Custom code and mutex locks aren't used for an existing program.",
                               "Nothing is generated for it; model its timing instead."))
 
+        if c["server"]["enabled"] and c["server"].get("threads", 1) > 1 and c["sends"]:
+            out.append(_f("error", n, "pool-sends", "A server with a worker pool can't also send in this version.",
+                          "Its statistics are shared by the workers and the main thread; a send would publish them "
+                          "while blocked. Use one thread, or move the sends to another component."))
         p, pol = c["priority"], c["policy"]
         if pol not in ("FIFO", "RR", "OTHER"):
             out.append(_f("error", n, "policy", f"Unknown policy '{pol}'.", "Use FIFO, RR or OTHER."))

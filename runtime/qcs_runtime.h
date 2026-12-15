@@ -29,6 +29,7 @@
 #include <sys/stat.h>
 #include <sys/syspage.h>
 #include <time.h>
+#include <mutex>
 #include <type_traits>
 #include <unistd.h>
 
@@ -439,6 +440,33 @@ public:
         l.hold_max_us = std::max(l.hold_max_us, l.hold_us);
     }
 
+    // Worker threads (server.threads > 1): the same, with each worker's own start time,
+    // and the statistics updated under a lock.
+    uint64_t worker_got_message() {
+        std::lock_guard<std::mutex> g(lock_);
+        st_.msgs_in++;
+        return cpu_ns();
+    }
+    void worker_replied(uint64_t t0) {
+        const uint64_t now = cpu_ns();
+        std::lock_guard<std::mutex> g(lock_);
+        st_.req_us = static_cast<float>((now - t0) / 1000.0);
+        st_.req_max_us = std::max(st_.req_max_us, st_.req_us);
+        st_.req_avg_us = st_.reqs ? st_.req_avg_us + (st_.req_us - st_.req_avg_us) / std::min<double>(st_.reqs + 1, 1000)
+                                  : st_.req_us;
+        req_h_.add(st_.req_us);
+        if (st_.reqs % 50 == 0) st_.req_p99_us = req_h_.pct(0.99);
+        st_.reqs++;
+        publish();
+    }
+    void worker_got_pulse() {
+        std::lock_guard<std::mutex> g(lock_);
+        st_.pulses_in++;
+        publish();
+    }
+    // The main thread takes the same lock around its own updates when there are workers.
+    std::mutex &stats_lock() { return lock_; }
+
     void got_message() {
         st_.msgs_in++;
         st_.state = kReplying;
@@ -512,6 +540,7 @@ private:
     uint32_t seq_ = 0;
     uint32_t reply_us_ = 0;
     uint64_t lock_t_ = 0, exec0_ = 0, req0_ = 0;
+    std::mutex lock_;
     Hist exec_h_, req_h_;
     std::atomic<int> load_prio_{10};
     std::atomic<uint32_t> load_duty_{0}, load_mask_{0}, load_gen_{0};

@@ -53,7 +53,8 @@ DEFAULT_COMPONENT = {
     # calls), filled in by "Calibrate from QNX". Counted by the simulator, the analysis
     # and the checks; the generated stand-in work (busy_us) doesn't burn it.
     "timer": {"period_us": 0, "work_us": 0, "deadline_us": 0, "extra_us": 0},
-    "server": {"enabled": False, "reply_work_us": 0, "priority_inheritance": True, "extra_us": 0},
+    # threads > 1: a pool of worker threads serves requests (the main thread keeps the timer)
+    "server": {"enabled": False, "reply_work_us": 0, "priority_inheritance": True, "extra_us": 0, "threads": 1},
     "resmgr": {"path": "", "priority": 0},
     "sends": [],
     "locks": [],
@@ -151,6 +152,7 @@ def normalize(model):
         n["server"]["priority_inheritance"] = bool(n["server"]["priority_inheritance"])
         n["server"]["reply_work_us"] = _int(n["server"]["reply_work_us"], 0, 0)
         n["server"]["extra_us"] = _int(n["server"]["extra_us"], 0, 0)
+        n["server"]["threads"] = _int(n["server"].get("threads"), 1, 1, 16)
         n["resmgr"]["path"] = str(n["resmgr"]["path"] or "")
         n["resmgr"]["priority"] = _int(n["resmgr"]["priority"], 0, 0)
         n["load"]["threads"] = _int(n["load"]["threads"], 0, 0, 16)

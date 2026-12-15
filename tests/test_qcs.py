@@ -76,6 +76,22 @@ class ExistingProgram(unittest.TestCase):
         self.assertTrue(any(f["rule"] == "program" and f["level"] == "error" for f in V.validate(M.normalize(bad))))
 
 
+class WorkerPool(unittest.TestCase):
+    def test_pool_code_and_analysis(self):
+        raw = json.loads((ROOT / "templates" / "02_client_server.json").read_text())["model"]
+        raw["components"][1]["server"]["threads"] = 3
+        m = M.normalize(raw)
+        cpp = codegen.generate(m)["filter.cpp"]
+        self.assertIn("static void *worker(void *)", cpp)
+        self.assertIn("for (int i = 0; i < 3; ++i)", cpp)
+        self.assertIn("MsgReceive(tchid", cpp)
+        one = rta.analyse(tpl("02_client_server"))["control"]["bound"]
+        pool = rta.analyse(m)["control"]["bound"]
+        self.assertLessEqual(pool, one)  # with workers, control never waits behind display's request
+        raw["components"][1]["sends"] = [{"to": "display", "kind": "pulse"}]
+        self.assertTrue(any(f["rule"] == "pool-sends" for f in V.validate(M.normalize(raw))))
+
+
 class Policy(unittest.TestCase):
     def test_merge_removes_recorded_component_rules(self):
         rec = ("type default_rules;\ntype user_root_t;\ntype qcs_brake_t;\n\n# === Rules for type qcs_brake_t ============\n"

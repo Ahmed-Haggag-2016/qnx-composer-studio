@@ -45,6 +45,9 @@ def analyse(model):
     def is_server(sv):
         return bool(sv and sv.get("server") and sv["server"].get("enabled"))
 
+    def workers(sv):
+        return sv["server"]["threads"] if is_server(sv) and (sv["server"].get("threads") or 1) > 1 else 0
+
     mx_by = {m["name"]: m for m in model.get("mutexes") or []}
 
     def holds(c):
@@ -146,7 +149,7 @@ def analyse(model):
             return j["name"] == n or j.get("client") == n or j.get("lockOf") == n
 
         B = 0
-        for j in jobs:
+        for j in ([] if workers(c) else jobs):
             if j.get("owner") == c["name"] and j.get("client") != c["name"] and j["prio"] < c["priority"]:
                 B = max(B, solve(j["C"], 0, j["prio"], mi, lambda x, j=j: mine(x) or x is j or same_client(x, j))["r"])
         own = solve(own_c(c), B, c["priority"], mi, mine)
@@ -206,9 +209,11 @@ def analyse(model):
             def skip_sv(x, sv=sv):
                 return mine(x) or x["name"] == sv["name"] or x.get("lockOf") == sv["name"]
 
-            busy = solve(own_c(sv), 0, sv["priority"], mask(sv), skip_sv)["r"] if (sv.get("timer") or {}).get("period_us") else 0
-            for j in jobs:
-                if j.get("owner") == sv["name"] and j.get("client") != c["name"] and j["prio"] < p:
+            nw = workers(sv)
+            others = [j for j in jobs if j.get("owner") == sv["name"] and j.get("client") != c["name"]]
+            busy = solve(own_c(sv), 0, sv["priority"], mask(sv), skip_sv)["r"] if not nw and (sv.get("timer") or {}).get("period_us") else 0
+            for j in (others if (not nw or len(others) >= nw) else []):
+                if j["prio"] < p:
                     busy = max(busy, solve(j["C"], 0, j["prio"], mask(sv), lambda x, j=j: skip_sv(x) or x is j or same_client(x, j))["r"])
             req = solve(serve_cost(sv) + DT, busy, p, mask(sv), mine)
             C += serve_cost(sv) + DT
