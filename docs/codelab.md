@@ -19,7 +19,9 @@ You'll build small QNX systems in a browser, predict their timing with the simul
 | 6b | Tune the running system live | 4 |
 | 6c | Enforce the security policy | 3 |
 | 6d | Import a running system | 2 |
-| 6e | The evidence report | 1 |
+| 6e | The evidence report and requirement IDs | 2 |
+| 6f | Kernel costs and a real kernel trace | 4 |
+| 6g | Your own program, and a worker pool | 4 |
 | 7 | Take the files to a real project (and to CI) | 2 |
 
 ---|---|---|
@@ -163,7 +165,7 @@ if (tick % 2000 == 0) comp.log(1, "hand-written line, tick %llu", (unsigned long
 
 The file is marked **✎ edited by hand**. Builds now use your version, and model changes no longer reach that file until you press **Revert to generated**. Run on QNX and look for both lines in **Component log**.
 
-Press **↶ Undo** a few times, or open **History** and click an earlier step. The model, the generated code and the simulation all go back.
+Press **↶** (Undo, Ctrl+Z) a few times, or open **History** and click an earlier step. The model, the generated code and the simulation all go back.
 
 ---
 
@@ -209,6 +211,24 @@ With any system running, open **QNX (live)** and press **⇩ Import a running sy
 ## Step 6e: The evidence report (1 min)
 
 Press **🧾 Report** in the header. It opens (and downloads) `ecu_evidence.html`: the summary at the top says how many deadlines are proven, whether QNX measured any misses and how many policy probes passed; below are the bounds with their breakdown, the measurements, the policy and the SHA-256 of every file. Print it to PDF to attach it to a review. Check one hash yourself: `sha256sum work/ecu/brake.cpp`.
+
+---
+
+## Step 6f: Kernel costs and a real kernel trace (4 min)
+
+With **6 · Vehicle ECU** running on QNX, open **QNX (live)** and press **⏱ Measure kernel costs**. `qcs_bench` runs on the target for about 10 s, above every application priority, and reports the MsgSend round trip (about 1 µs), pulse delivery with a context switch (about 0.5 µs), timer release jitter, and what `qcs_monitor` itself costs per snapshot. Press **Use p99 in the model**: the System section now shows these kernel costs, and the simulator and the **guaranteed ≤** column include them (the monitor becomes platform load at priority 60).
+
+Now press **📼 Trace on QNX** above the timeline and set the window to 10 ms. Under the simulated timeline you get the real one, captured by QNX's `tracelogger` and decoded with `traceprinter`: brake runs, blocks in its MsgSend to actuator, and finishes, exactly as predicted. Look at ADAS: on QNX it can move to CPU0 and wait there behind brake and steering.
+
+---
+
+## Step 6g: Your own program, and a worker pool (4 min)
+
+**Your own program.** Press **+ New component**, name it `Camera`, priority 25, CPU 1, a 10 ms period and 100 µs of work. Under **existing program**, enter a QNX binary: a path on the target (e.g. `/usr/bin/yourapp`), or **upload** a file you built with `q++`. **Add to system** and **Run on QNX**: `start.sh` starts it as `on -p 25r -R 0x2 -T qcs_camera_t -u …`, and it appears in the live view and the resources table. **📏 Calibrate** sets its work from the CPU share it really uses.
+
+**A worker pool.** Load **2 · Client and server**, select `filter` and set **worker threads** to 3, then **Save**. `filter.cpp` now starts three `worker()` threads on its channel; with clients sending at the same time, each request is served in its own worker at its client's priority. Run it and look at `filter` in the Threads layer: one main thread plus three workers.
+
+To name requirements your own way, fill in **requirement ID** (timing) and **isolation req. ID** on a component: the evidence report (🧾 Report) traces each to its proof, and `scripts/qcs check --junit` uses the same IDs.
 
 ---
 

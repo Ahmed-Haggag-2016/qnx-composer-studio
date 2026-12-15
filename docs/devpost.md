@@ -31,6 +31,7 @@ QNX gives you everything hard real time needs: fixed-priority scheduling, runmas
 - **Requirements traceability**: each component's timing and isolation requirement (your IDs) is traced to its evidence with a status, plus a freedom-from-interference table.
 - **⇩ Import** any running QNX processes into a model (68 of 72 fields identical on a round trip).
 - **🧾 Evidence report** (HTML/PDF) and a **command line for CI** (`qcs check` fails the build when a deadline isn't proven; JUnit output).
+- **A desktop tool:** `scripts/start.sh --app` (or the applications-menu entry) opens it in its own window while QNX boots in the background.
 - **Learn:** eight examples, each one QNX lesson, plus a codelab.
 
 ## How we built it

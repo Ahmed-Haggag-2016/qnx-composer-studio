@@ -3,14 +3,19 @@
 ## 1. Architecture
 
 ```
- browser ─────────────── HTTP 8080 ───────────── host/studio.py ───── q++ (QNX SDP 8.0)
+ app window or browser ── HTTP 8080 ───────────── host/studio.py ───── q++ (QNX SDP 8.0)
    app.js   model editor, undo/redo, views          /api/check  normalise + validate + generate
    sim.js   scheduling simulator (in the page)      /api/run    build, scp, start (SSH 2222)
-                                                     /api/live   ──TCP 8090──► qcs_monitor (QNX)
-                                                     /api/threads ──SSH──► pidin
-                                                                           │ reads /dev/shmem/qcs_*
+   rta.js   response-time analysis                  /api/tune, /api/bench, /api/trace, /api/scan,
+   fix.js   Fix it for me                           /api/import, /api/enforce, /api/report-info
+   report.js  evidence report                       /api/live   ──TCP 8090──► qcs_monitor (QNX)
+   runtime.js live kernel view                      /api/threads ──SSH──► pidin
+                                                                           │ reads/writes /dev/shmem/qcs_*
                                          generated components ─────────────┘ (qcs_runtime.h)
+ scripts/qcs (CLI, CI): rta.py + validate.py + codegen.py, no server, no QNX
 ```
+
+**Desktop application.** `scripts/start.sh --app` starts the server (or reuses one), boots QNX in the background and opens the page in its own window (a Chromium-based browser's app mode, with a separate profile so the window is its own process); closing the window stops the server, QEMU keeps running. `scripts/install_desktop.sh` adds a menu entry and icon (`~/.local/share/applications`). `scripts/start.sh` without `--app` serves the same page to your browser.
 
 Every change in the page is POSTed to `/api/check` (debounced by 120 ms). The reply carries the normalised model, the findings and all generated files. The page then simulates the normalised model locally.
 
@@ -73,7 +78,7 @@ JSON. Every field has a default (see [`host/composer/model.py`](../host/composer
     r = C + B + floor( Σ_j ceil((r + T_j) / T_j) · C_j  /  m )
 
 - `j` ranges over every other periodic task, load thread (duty% of 10 ms), pulse (5 µs at the sender's priority) and served request at priority ≥ `p` that may use one of those CPUs. Equal priority counts, because FIFO and RR peers can run first. `ceil((r + T_j) / T_j)` also covers work carried in from before the window.
-- `B` is a job already running on the same thread: one thread per component handles its tick, pulses and requests to completion.
+- `B` is a job already running on the same thread: one thread per component handles its tick, pulses and requests to completion (with a worker pool, requests and pulses run in the workers instead: §4b10).
 - Dividing by `m` works because a thread is delayed only while all its CPUs are busy. This is the standard sufficient test for global fixed-priority scheduling, and classic RTA on one CPU.
 - The bound is that result for the component's own work, plus the same calculation for each blocking `MsgSend`: the request on the server's CPUs at the client's priority (inheritance on) or the server's (off), with `B` = whatever the server may already be doing.
 - Work is rounded up to the 10 µs step and each hand-off (release, send, reply) costs one step, matching the simulator, so the bound is never below it (checked with 5,500 random variants of the examples).
